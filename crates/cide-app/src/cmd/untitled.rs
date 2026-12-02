@@ -345,18 +345,19 @@ fn show_save_picker(
             let held = panel.clone();
             let answer = tx.clone();
             let completion = RcBlock::new(move |response| {
-                let picked = match response {
-                    NSModalResponseOK => held
-                        .URL()
+                let picked = if response == NSModalResponseOK {
+                    held.URL()
                         .and_then(|url| url.to_file_path())
                         .map(Some)
                         .ok_or_else(|| {
                             CoreError::Io("The Save dialog did not return a local file.".into())
-                        }),
-                    NSModalResponseCancel => Ok(None),
-                    _ => Err(CoreError::Io(
+                        })
+                } else if response == NSModalResponseCancel {
+                    Ok(None)
+                } else {
+                    Err(CoreError::Io(
                         "macOS could not complete the Save dialog.".into(),
-                    )),
+                    ))
                 };
                 let _ = answer.send(picked);
             });
