@@ -179,11 +179,28 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     // this only ever saves a buffer that was read from disk.
     let target = fs::canonicalize(path)?;
     let perms = fs::metadata(&target).map(|m| m.permissions()).ok();
+    publish_bytes(&target, bytes, perms, false)
+}
 
-    let tmp = temp_path(&target);
+/// Create a new text file atomically. A name claimed after Save As never gets overwritten.
+pub fn create(path: &Path, text: &str) -> Result<()> {
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected a file name")
+    })?;
+    let parent = fs::canonicalize(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    publish_bytes(&parent.join(name), text.as_bytes(), None, true)
+}
+
+fn publish_bytes(
+    target: &Path,
+    bytes: &[u8],
+    perms: Option<fs::Permissions>,
+    create: bool,
+) -> Result<()> {
+    let tmp = temp_path(target);
     let write_result = (|| -> std::io::Result<()> {
         let mut file = File::create(&tmp)?;
-        if let Some(perms) = perms.clone() {
+        if let Some(perms) = perms {
             file.set_permissions(perms)?;
         }
         file.write_all(bytes)?;
@@ -197,7 +214,14 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(e.into());
     }
 
-    if let Err(e) = fs::rename(&tmp, &target) {
+    let published = if create {
+        let result = fs::hard_link(&tmp, target);
+        let _ = fs::remove_file(&tmp);
+        result
+    } else {
+        fs::rename(&tmp, target)
+    };
+    if let Err(e) = published {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -312,6 +336,17 @@ mod tests {
         // The whole point: nothing between the disk and the editor is allowed to normalise.
         assert_eq!(doc.text, "one\r\ntwo\r\n");
         assert!(doc.writable);
+    }
+
+    #[test]
+    fn new_documents_are_created_without_replacing_existing_paths() {
+        let dir = tempdir();
+        let path = dir.join("new.txt");
+        create(&path, "first\n").expect("create");
+        assert!(create(&path, "second\n").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /*

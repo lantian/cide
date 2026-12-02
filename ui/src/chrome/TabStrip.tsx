@@ -70,6 +70,7 @@ import { useTabDrag } from './useTabDrag'
 import { Icon } from '@/icons/Icon'
 import { consoleName, type ConsoleName } from './consoleName'
 import { useTabFileDrop } from './useTabFileDrop'
+import { untitledLanguagePath } from '@/editor/untitled'
 
 import styles from './TabStrip.module.css'
 
@@ -85,6 +86,7 @@ export interface TabStripProps {
   project?: string | undefined
   activeTab: TabId
   onActivate?: ((id: TabId) => void) | undefined
+  onNewFile?: (() => void) | undefined
   onClose?: ((id: TabId) => void) | undefined
   /**
    * *Show history for this file* — opens a tab in the git tool window. (M18)
@@ -162,6 +164,7 @@ export function TabStrip({
   project,
   activeTab,
   onActivate,
+  onNewFile,
   onClose,
   onCloseMany,
   onSplit,
@@ -361,6 +364,11 @@ export function TabStrip({
     label: 'Tabs not in view',
     items: () => overflowEntries(tabs, hidden, { ...(onActivate ? { activate: onActivate } : {}) }),
   })
+  const createFile = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.button === 0 && event.target === event.currentTarget && drag.state === null) {
+      onNewFile?.()
+    }
+  }
 
   // The `data-audit` attributes below are how chrome/layoutAudit.ts locates this surface:
   // CSS Module class names are hashed at build time, so nothing outside can select on them.
@@ -419,13 +427,13 @@ export function TabStrip({
           />
         )}
       </div>
-      <div className={styles.spacer} />
+      <div className={styles.spacer} onDoubleClick={createFile} />
       {/*
        * The reserved slot. Always here, empty when everything fits — see the module comment:
        * this is what keeps `.tabs`'s width independent of whether the control is showing, and
        * therefore what stops the detector oscillating at the boundary.
        */}
-      <div className={styles.overflowSlot}>
+      <div className={styles.overflowSlot} onDoubleClick={hidden.length === 0 ? createFile : undefined}>
         {hidden.length > 0 && (
           <button
             type="button"
@@ -673,6 +681,23 @@ function viewFor(kind: TabKind, console: ConsoleName): TabView {
         hint: 'Saved conversation · Read only',
         audit: 'conversationArchiveTab',
       }
+
+    case 'untitled': {
+      const badge = badgeFor(untitledLanguagePath(kind.fileType) || 'untitled.txt')
+      return {
+        shape: styles.shapeFile,
+        body: (
+          <>
+            <span className={`${styles.badge} ${badge.tone}`} data-audit="fileTabBadge">{badge.label}</span>
+            <span>{kind.title}</span>
+          </>
+        ),
+        closable: true,
+        dirty: kind.dirty,
+        hint: kind.title,
+        audit: 'fileTab',
+      }
+    }
 
     case 'clipboardDiff':
     case 'file': {

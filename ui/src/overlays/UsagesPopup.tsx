@@ -95,9 +95,17 @@ export function UsagesPopup({ onDismiss, onGoTo }: UsagesPopupProps) {
      * not scanning simply does not match below.
      */
     for (const source of snapshot.sources ?? []) {
-      if (source.status.kind === 'scanning' && source.status.detail !== '') {
-        return source.status.detail
+      const { status } = source
+      if (status.kind !== 'scanning' || status.detail === '') continue
+      // gopls can report a workspace load error while a nested module still answers the search.
+      if (
+        source.id === 'gopls' &&
+        (status.detail === 'Error loading workspace' ||
+          status.detail.startsWith('Error loading workspace — '))
+      ) {
+        continue
       }
+      return status.detail
     }
     return null
   })

@@ -1,9 +1,10 @@
 /** Prompt history navigation, speaker matching, a mounted recap and delayed reader races. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 import { build } from 'vite'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
@@ -14,10 +15,12 @@ const out = mkdtempSync(join(ui, 'node_modules/.cache/user-inputs-'))
 let root, dom
 const releases = []
 try {
-  execFileSync('node', ['node_modules/typescript/bin/tsc', 'src/panes/recapModel.ts', 'src/terminal/userInputModel.ts',
-    '--outDir', join(out, 'pure'), '--module', 'esnext', '--target', 'es2022', '--moduleResolution', 'bundler',
+  execFileSync('node', ['node_modules/typescript/bin/tsc', 'src/panes/recapModel.ts', 'src/terminal/userInputIndex.ts',
+    '--outDir', join(out, 'pure'), '--module', 'commonjs', '--target', 'es2022', '--moduleResolution', 'node',
     '--strict', '--noUncheckedIndexedAccess'], { cwd: ui, stdio: 'inherit' })
-  const { selectedOrdinal, navigateInput, mergeInputs } = await import(pathToFileURL(join(out, 'pure/panes/recapModel.js')))
+  writeFileSync(join(out, 'pure/package.json'), '{"type":"commonjs"}')
+  const require = createRequire(import.meta.url)
+  const { selectedOrdinal, navigateInput, mergeInputs } = require(join(out, 'pure/panes/recapModel.js'))
   assert.equal(selectedOrdinal(null, 12), 12)
   assert.equal(navigateInput(null, 12, -1), 11)
   assert.equal(selectedOrdinal(11, 13), 11, 'new prompts hold historical selection')
@@ -28,7 +31,15 @@ try {
     { id: '1', ordinal: 1, text: 'same' }, { id: '2', ordinal: 2, text: 'same' },
   ]).map(x => x.id), ['1', '2'])
 
-  const { inputBlocks, inputLocations, visibleInputOrdinal } = await import(pathToFileURL(join(out, 'pure/terminal/userInputModel.js')))
+  const { InputHistory, visibleInputOrdinal } = require(join(out, 'pure/terminal/userInputModel.js'))
+  function fullScan(lines, inputs, harness, cursor) {
+    const history = new InputHistory(harness, inputs.map((entry, i) => ({ ordinal: i + 1, ...entry })))
+    const scan = { pending: [], matches: [] }
+    lines.forEach((line, i) => history.readLine(scan, i, line.text, line.wrapped, false, cursor))
+    return history.resolve(scan.matches)
+  }
+  const inputBlocks = (...args) => fullScan(...args).blocks
+  const inputLocations = (...args) => fullScan(...args).locations
   const lines = (texts) => texts.map(text => ({ text, wrapped: false }))
   for (const [harness, marker, assistant] of [['claude', '❯', '⏺'], ['claude', '>', '●'], ['codex', '›', '•']]) {
     const transcript = lines([`${marker} Привет`, '  мир', '', `${assistant} Привет мир`, '', `${marker} Привет`, '  мир'])
@@ -55,6 +66,59 @@ try {
   assert.equal(visibleInputOrdinal([{start:0,end:2,ordinal:3}], 1), 2, 'multiline input must pass entirely above the viewport')
   assert.equal(visibleInputOrdinal([{start:0,end:2,ordinal:3}], 3), 3)
   assert.equal(visibleInputOrdinal([], 0), undefined, 'a clipped native grid must not guess its context')
+
+  // Compare incremental output with independent, complete padded and trimmed buffer reads.
+  const { Terminal } = require('@xterm/xterm')
+  const { UserInputIndex } = require(join(out, 'pure/terminal/userInputIndex.js'))
+  const term = new Terminal({ allowProposedApi: true, cols: 24, rows: 4, scrollback: 8 })
+  let entries = ['same', 'First second', 'abcde界'].map((text, i) => ({ ordinal: i + 1, text }))
+  const index = new UserInputIndex(term, 'codex', entries)
+  function verify(label) {
+    const buffer = term.buffer.active, cursor = buffer.baseY + buffer.cursorY
+    const read = trim => Array.from({ length: buffer.length }, (_, i) => {
+      const row = buffer.getLine(i)
+      return { text: row.translateToString(trim), wrapped: row.isWrapped }
+    })
+    const actual = index.read()
+    assert.deepEqual(actual.blocks, inputBlocks(read(false), entries, 'codex', cursor), label)
+    assert.deepEqual(actual.locations, inputLocations(read(true), entries, 'codex', cursor), label)
+    return actual
+  }
+  async function write(data, label) {
+    await new Promise(resolve => term.write(data, resolve))
+    return verify(label)
+  }
+  try {
+    await write('› same\r\n• a\r\nmodel\r\nmodel\r\n', 'first block enters scrollback')
+    assert.equal((await write('› same\r\n• b', 'a live duplicate invalidates the historical match')).blocks.length, 0)
+    const single = entries
+    entries = [single[0], { text: 'same', ordinal: 2 }]
+    index.update(entries)
+    assert.equal(verify('a late transcript page resolves both copies').locations.length, 2)
+    entries = single
+    index.update(entries)
+    assert.equal(verify('replaced transcript').blocks.length, 0)
+    assert.equal((await write('\r\noutput'.repeat(7), 'trimming the first occurrence restores the second')).blocks.length, 1)
+    await write('x\r\n'.repeat(32), 'a single write can retire the boundary marker')
+    await write('\x1b[3J', 'erase scrollback')
+    term.reset()
+    await write('› First\r\n  second\r\n\r\n\r\n', 'pending prefix crosses into history')
+    assert.equal((await write('• reply', 'assistant arrives after blank rows')).blocks.length, 1)
+    assert.equal((await write('\x1b[H', 'cursor moves into the continuation')).blocks.length, 0)
+    assert.equal((await write('\x1b[4;1H', 'cursor leaves the submission')).blocks.length, 1)
+    term.resize(8, 4)
+    verify('resize and reflow')
+    term.reset()
+    const wide = await write('› abcde界\r\n• done', 'unused column before a wide glyph')
+    assert.equal(wide.blocks.length, 0)
+    assert.equal(wide.locations.length, 1, 'recap uses the logical soft wrap')
+    await write('\r\nmore\r\nmore\r\nmore', 'wrapped Unicode enters history')
+    await write('\x1b[?1049h\x1b[H› same\r\n• reply', 'switch to alternate buffer')
+    await write('\x1b[2J\x1b[Hmodel output', 'in-place alternate redraw')
+    await write('\x1b[?1049l', 'return to normal history')
+    term.clear()
+    verify('clear without another PTY write')
+  } finally { index.dispose(); term.dispose() }
 
   // Contrast is measured for the precise dedicated tokens, in each theme. Never borrow the
   // selection or search token for a speaker: the user must still be able to distinguish all three.
@@ -207,7 +271,7 @@ try {
   assert.equal(m.useRecaps.getState().conversations[oldKey].total, 1)
   releases.forEach(stop => stop()); releases.length = 0
   assert.equal(unlistened, 1)
-  console.log('user inputs: ok (history, paging, speaker boundaries, Unicode, repeats, composer, contrast, recap controls, late responses and listeners)')
+  console.log('user inputs: ok (incremental scrollback, reflow, full-screen redraws, Unicode, repeats, composer, history, contrast, recap controls and listeners)')
 } finally {
   releases.forEach(stop => stop())
   if (root) await act(async () => root.unmount())

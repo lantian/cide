@@ -71,17 +71,11 @@ class FoldMap {
 
 const foldMapField = StateField.define<FoldMap>({
   create: (state) => new FoldMap(state.doc, state.facet(foldSpecFacet)),
-  // Only `docChanged`. A fold, an unfold and a selection move all leave the ranges exactly as
-  // they were, and rebuilding here would throw the cache away on the very transactions folding
-  // produces.
-  //
-  // The facet is re-read rather than carried over from the old value. It cannot change today —
-  // `EditorSurface` rebuilds the whole view when the path does — but a `Compartment` holding this
-  // extension is the obvious next step (that is how the language and the lint gutter are already
-  // configured), and a stale spec would leave a buffer folding by the previous file's rules with
-  // nothing on screen to say so.
-  update: (value, tr) =>
-    tr.docChanged ? new FoldMap(tr.state.doc, tr.state.facet(foldSpecFacet)) : value,
+  update: (value, tr) => {
+    if (!tr.docChanged && !tr.reconfigured) return value
+    const spec = tr.state.facet(foldSpecFacet)
+    return tr.docChanged || spec !== value.spec ? new FoldMap(tr.state.doc, spec) : value
+  },
 })
 
 /**

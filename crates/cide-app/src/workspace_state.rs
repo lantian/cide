@@ -147,8 +147,21 @@ impl WorkspaceState {
             Ok(projects) => workspace.project_indexing = projects,
             Err(error) => tracing::warn!(%error, "could not load project indexing settings"),
         }
+        let backups = cide_core::buffers::dir();
         for project in workspace.projects.values_mut() {
             for tab in &mut project.tabs {
+                if let cide_ipc::TabKind::Untitled { dirty, .. } = &mut tab.kind {
+                    *dirty = tab
+                        .tree
+                        .panes
+                        .values()
+                        .any(|pane| pane.kind == cide_ipc::PaneKind::Editor)
+                        && cide_core::buffers::read(
+                            &backups,
+                            &cide_ipc::untitled_document_key(tab.id),
+                        )
+                        .is_some_and(|backup| !backup.text.is_empty());
+                }
                 if let Some(chat) = &mut tab.peer_chat {
                     chat.paused = true;
                     chat.starting = false;

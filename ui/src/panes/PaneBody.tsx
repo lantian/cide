@@ -21,6 +21,7 @@ import { documentFromKey } from '@/gitlab/store'
 import { useState, type ReactNode } from 'react'
 import { TerminalPane } from './TerminalPane'
 import { EditorPane } from './EditorPane'
+import { UntitledPane } from './UntitledPane'
 import { ClipboardDiffPane } from './ClipboardDiffPane'
 import { PageTabBody, isPageTab } from './PageTabBody'
 import { ImagePane } from './ImagePane'
@@ -37,7 +38,7 @@ import { ResumeSplash } from '@/windows/ResumeSplash'
 import { paneSessionId } from '@/layout/paneHosts'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorkspace } from '@/store/workspace'
-import type { Bootstrap, ConsoleHarness, DiffSpec, Pane, PaneId, PaneRestore, TabKind } from '@/ipc/client'
+import type { Bootstrap, ConsoleHarness, DiffSpec, Pane, PaneId, PaneRestore, ProjectId, TabId, TabKind } from '@/ipc/client'
 
 /** The `TabKind::Revision` arm, so the lookup below and the pane agree about its shape. */
 type RevisionTab = Extract<TabKind, { kind: 'revision' }>
@@ -130,6 +131,7 @@ export interface PaneBodyProps {
    * the dirty dot back to the tab that draws it. (M9)
    */
   editor?: { tab: string; path: string } | undefined
+  untitled?: { tab: TabId; draft: Extract<TabKind, { kind: 'untitled' }> } | undefined
   /**
    * This pane's entry in the launch plan, when the workspace was restored.
    *
@@ -144,17 +146,8 @@ export interface PaneBodyProps {
   onRevealPath?: ((path: string) => void) | undefined
   /** File history is available only when the host has the bottom tool window. */
   onShowHistory?: ((path: string) => void) | undefined
-  /**
-   * Whether this pane's **tab** is the one in front. (M16)
-   *
-   * Only the editor branch reads it, and only for the status bar's single slot — a hidden tab is
-   * `visibility: hidden` rather than unmounted, so its panes are mounted, measured and painting,
-   * and nothing below this can tell them from the visible ones. `TabContent` has passed the flag
-   * to its `renderTree` since M4 for exactly this class of consumer; `App.tsx` discarded it.
-   *
-   * A terminal pane ignores it: the WebGL pool answers the same question its own way, through
-   * `paneHosts`, and a second route to it would be a second answer.
-   */
+  /** Inactive tabs stay mounted. Their editors release the status readout and their
+   * harness panels defer prompt matching until the tab returns to the screen. */
   onScreen?: boolean | undefined
   onSessionBound?: ((session: string, choice?: ConsoleHarness) => Promise<void> | void) | undefined
 }
@@ -166,6 +159,7 @@ export function PaneBody({
   primarySession,
   diff,
   editor,
+  untitled,
   restore,
   roots,
   onOpenPath,
@@ -273,6 +267,10 @@ export function PaneBody({
   // same reason the File tab's editor is — see `PageTabBody.tsx`.
   if (pageTab && project !== undefined && pane.kind === 'editor') {
     return <PageTabBody project={project} kind={pageTab.kind} active={onScreen ?? true} />
+  }
+
+  if (untitled && project && pane.kind === 'editor') {
+    return <UntitledPane {...untitled} project={project as ProjectId} pane={pane.id} onScreen={onScreen} />
   }
 
   if (editor && pane.kind === 'editor') {
@@ -465,6 +463,7 @@ export function PaneBody({
   return (
     <TerminalPane
       pane={pane}
+      onScreen={onScreen}
       cwd={cwd}
       project={project}
       primarySession={primarySession}

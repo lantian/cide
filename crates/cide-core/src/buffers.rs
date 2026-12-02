@@ -36,8 +36,7 @@ use cide_ipc::{BufferBackup, FileStamp};
 
 use crate::{Result, persist};
 
-/// How old a backup may grow before the sweep takes it whatever else is true. A buffer
-/// nobody has reopened for a month is not coming back.
+/// How old a named file's backup may grow before the sweep takes it.
 pub const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// `<state>/buffers`, under the profile's state directory like everything else.
@@ -91,8 +90,8 @@ pub fn clear(dir: &Path, path: &str) -> Result<()> {
     }
 }
 
-/// Remove every backup no open tab could ask for, and every one older than `max_age`. Answers
-/// how many went.
+/// Remove orphaned backups and old snapshots of named files. A live draft may have no other
+/// copy of its text, so only closing or saving the draft makes that backup eligible for removal.
 ///
 /// Called once at launch with `wanted` answering "does some File tab — open or in a closed
 /// project's remembered layout — name this path". A backup for a path no tab names can never
@@ -114,7 +113,9 @@ pub fn sweep(dir: &Path, wanted: impl Fn(&str) -> bool, max_age: Duration) -> us
             .ok()
             .and_then(|bytes| serde_json::from_slice::<BufferBackup>(&bytes).ok())
             .is_some_and(|backup| {
-                now.saturating_sub(backup.saved_unix_ms) <= max_age_ms && wanted(&backup.path)
+                wanted(&backup.path)
+                    && (backup.path.starts_with("untitled:")
+                        || now.saturating_sub(backup.saved_unix_ms) <= max_age_ms)
             });
         if !keep && std::fs::remove_file(&file).is_ok() {
             removed += 1;
@@ -176,9 +177,23 @@ mod tests {
             serde_json::to_vec(&old).expect("encode"),
         )
         .expect("plant");
+        let draft = BufferBackup {
+            path: "untitled:draft".into(),
+            ..old
+        };
+        std::fs::write(
+            file_for(&dir, &draft.path),
+            serde_json::to_vec(&draft).expect("encode"),
+        )
+        .expect("plant");
         assert_eq!(sweep(&dir, |_| true, MAX_AGE), 1);
         assert!(read(&dir, "/p/old.rs").is_none());
         assert!(read(&dir, "/p/open.rs").is_some(), "a young one stays");
+        assert!(
+            read(&dir, &draft.path).is_some(),
+            "a live draft keeps its only copy"
+        );
+        assert_eq!(sweep(&dir, |path| path != draft.path, MAX_AGE), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

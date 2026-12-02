@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Recap } from '@/kit/components/Recap'
 import { peekHost } from '@/layout/paneHosts'
 import { highlightUserInputs } from '@/terminal/userInputHighlight'
+import { UserInputIndex } from '@/terminal/userInputIndex'
 import { followUserInputs, type InputNavigator } from '@/terminal/userInputNavigation'
 import { notify } from '@/chrome/notices'
 import { useSettings } from '@/settings/useSettings'
@@ -11,7 +12,7 @@ import { chooseInput, EMPTY_RECAP, expandInput, loadPreviousInput, recapKey, ret
 
 /** Called after TerminalPane's open effect. The slot's host, not React, continues to own the
  * terminal, while this conversation-scoped mirror owns only the feature's controls. */
-export function useUserInputs(pane: Pane, project: string | undefined) {
+export function useUserInputs(pane: Pane, project: string | undefined, onScreen = true) {
   const settings = useSettings()?.terminal
   const harness = pane.harnessConversation?.harness ?? pane.harness ?? pane.continues?.harness ?? 'claude'
   const supported = pane.kind === 'claude' && (harness === 'claude' || harness === 'codex')
@@ -20,27 +21,40 @@ export function useUserInputs(pane: Pane, project: string | undefined) {
   const state = useRecaps((s) => key === null ? EMPTY_RECAP : s.conversations[key] ?? EMPTY_RECAP)
   const show = supported && settings?.showRecap === true
   const highlight = supported && settings?.highlightUserInput === true
+  const enabled = show || highlight
+  const indexRef = useRef<UserInputIndex | null>(null)
   const navigator = useRef<InputNavigator | null>(null)
   useEffect(() => {
-    if (!key || !project || !id || (!show && !highlight)) return
-    return retainRecap(project, id, show || highlight)
-  }, [key, project, id, show, highlight])
+    if (!key || !project || !id || !enabled) return
+    return retainRecap(project, id, true)
+  }, [key, project, id, enabled])
   useEffect(() => {
-    if (!highlight || !key || (harness !== 'claude' && harness !== 'codex')) return
+    if (!enabled || !key || (harness !== 'claude' && harness !== 'codex')) return
     const handle = peekHost(pane.id)?.terminal
     if (!handle) return
-    const painter = highlightUserInputs(handle, pane.id, harness, useRecaps.getState().conversations[key]?.inputs ?? [])
+    const index = new UserInputIndex(handle.term, harness, useRecaps.getState().conversations[key]?.inputs ?? EMPTY_RECAP.inputs)
+    indexRef.current = index
     const stop = useRecaps.subscribe((s, previous) => {
-      if (s.conversations[key]?.inputs !== previous.conversations[key]?.inputs) painter.update(s.conversations[key]?.inputs ?? [])
+      if (s.conversations[key]?.inputs !== previous.conversations[key]?.inputs) index.update(s.conversations[key]?.inputs ?? EMPTY_RECAP.inputs)
     })
-    return () => { stop(); painter.dispose() }
+    return () => { stop(); index.dispose(); indexRef.current = null }
+  }, [pane.id, harness, key, enabled])
+  useEffect(() => {
+    indexRef.current?.setVisible(onScreen)
+  }, [pane.id, harness, key, enabled, onScreen])
+  useEffect(() => {
+    const index = indexRef.current
+    if (!highlight || !index) return
+    const painter = highlightUserInputs(index, pane.id)
+    return () => painter.dispose()
   }, [pane.id, harness, key, highlight])
   useEffect(() => {
-    if (!show || !key || (harness !== 'claude' && harness !== 'codex')) return
+    const index = indexRef.current
+    if (!show || !key || !index) return
     const handle = peekHost(pane.id)?.terminal
     if (!handle) return
     let choosing = false
-    const follower = followUserInputs(handle, harness, useRecaps.getState().conversations[key]?.inputs ?? [], selected => {
+    const follower = followUserInputs(handle, index, selected => {
       if (useRecaps.getState().conversations[key]?.selected === selected) return
       choosing = true
       try { chooseInput(key, selected) } finally { choosing = false }
@@ -49,7 +63,6 @@ export function useUserInputs(pane: Pane, project: string | undefined) {
     navigator.current = follower
     const stop = useRecaps.subscribe((s, previous) => {
       const next = s.conversations[key], before = previous.conversations[key]
-      if (next?.inputs !== before?.inputs) follower.update(next?.inputs ?? [])
       // A mirror's manual choice must survive output in another pane of the conversation.
       if ((!choosing && next?.selected !== before?.selected) || (before && next?.generation !== before.generation)) follower.pause()
     })

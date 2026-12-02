@@ -43,6 +43,7 @@ function tabTitle(kind: TabKind, console: string): string {
     case 'claudeHome':
       return console
     case 'claudeFull':
+    case 'untitled':
       return kind.title
     case 'conversation':
       return kind.title

@@ -28,7 +28,7 @@
 /** The subset of the generated `UnsavedTab` this module needs. */
 export interface UnsavedLike {
   /** Absolute path of the file. */
-  path: string
+  path: string | null
   /** The basename, as the tab strip draws it. */
   title: string
   projectName: string
@@ -126,7 +126,7 @@ export function confirmLabel(risk: CloseRisk): string {
  * tree, and a dialog that lists `mod.rs` twice has told the user nothing.
  */
 export function unsavedRow(tab: UnsavedLike): { name: string; where: string } {
-  return { name: tab.title, where: dirname(tab.path) }
+  return { name: tab.title, where: tab.path === null ? tab.projectName : dirname(tab.path) }
 }
 
 /** One row per interrupted session: the pane's title, and what it is doing. */

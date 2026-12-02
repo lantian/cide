@@ -37,7 +37,7 @@ import {
   type ProjectId,
   type UsagesAnswer,
 } from '@/ipc/client'
-import { notify } from '@/chrome/notices'
+import { describe, notify } from '@/chrome/notices'
 import { closeOverlay, showOverlay, useOverlays } from '@/overlays/store'
 import {
   beginUsages,
@@ -223,7 +223,7 @@ export function resolveWord(
         // server, and pinning it as the answer for the next ten seconds would suppress the retry
         // that would have worked.
         kind: 'unavailable',
-        reason: `The lookup failed: ${String(error)}`,
+        reason: `The lookup failed: ${describe(error)}`,
         askedMs: 0,
         at: Date.now(),
       }),
@@ -481,12 +481,7 @@ function locationQuery(spec: {
         // Kept on screen rather than turned into a toast: the popup is already up by now in every
         // case where the wait was long enough to matter, and moving the explanation to the corner
         // would leave an empty modal behind it.
-        if (useOverlays.getState().open === 'usages') {
-          failUsages(answer.reason)
-        } else {
-          report(answer.reason)
-          cancelUsages()
-        }
+        reportLocationFailure(answer.reason)
         return
       }
 
@@ -527,9 +522,17 @@ function locationQuery(spec: {
     .catch((error: unknown) => {
       clearTimeout(grace)
       if (!isCurrentUsages(generation)) return
-      dismiss()
-      report(`${spec.failureLead} failed: ${String(error)}`)
+      reportLocationFailure(`${spec.failureLead} failed: ${describe(error)}`)
     })
+}
+
+function reportLocationFailure(message: string): void {
+  if (useOverlays.getState().open === 'usages') {
+    failUsages(message)
+  } else {
+    report(message)
+    cancelUsages()
+  }
 }
 
 /** Close the popup if it is up, and stop caring about anything still in flight. */

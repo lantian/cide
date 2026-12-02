@@ -102,7 +102,8 @@ pub use workspace::{
     DiffAnswer, DiffOrigin, DiffSpec, Direction, DockAnchor, DockSibling, HistoryTab, LayoutNode,
     LogLineDetail, MAX_RATIO, MIN_RATIO, Pane, PaneOrigin, PaneTree, Project, ProjectRoot,
     RecentEntry, RecentProject, SettingsSection, SpecSubject, TOOL_WINDOW_MAX_HEIGHT,
-    TOOL_WINDOW_MIN_HEIGHT, Tab, TabKind, ToolWindowState, WindowRole, Workspace,
+    TOOL_WINDOW_MIN_HEIGHT, Tab, TabKind, ToolWindowState, UntitledFileType, WindowRole, Workspace,
+    untitled_document_key,
 };
 
 // --- M8: file tree, watcher, pickers ---
@@ -884,8 +885,8 @@ pub struct UnsavedTab {
     pub tab: TabId,
     pub project: ProjectId,
     pub project_name: String,
-    #[ts(type = "string")]
-    pub path: std::path::PathBuf,
+    #[ts(type = "string | null")]
+    pub path: Option<std::path::PathBuf>,
     /// The tab strip's label — the file's basename.
     pub title: String,
 }

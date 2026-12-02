@@ -503,7 +503,7 @@ pub fn reinsert_tab(
 pub fn tab_outlives_close(kind: &TabKind) -> bool {
     match kind {
         TabKind::Diff { spec, .. } => !matches!(spec.origin, DiffOrigin::ClaudeMcp { .. }),
-        TabKind::Merge { .. } | TabKind::ClipboardDiff { .. } => false,
+        TabKind::Merge { .. } | TabKind::ClipboardDiff { .. } | TabKind::Untitled { .. } => false,
         // **False**, and it is the same argument `toolWindowModel.ts` makes about contributed
         // bottom tabs. An inspect tab is a view of a container that exists *now*; nothing
         // durable is in it, the document is re-read on every open, and a container is removed
@@ -740,9 +740,9 @@ pub fn unsaved_tabs(ws: &Workspace, only: Option<ProjectId>) -> Vec<UnsavedTab> 
         }
         for t in &p.tabs {
             if let Some(unsaved) = describe_unsaved(*id, p, t)
-                && !out
-                    .iter()
-                    .any(|u: &UnsavedTab| u.project == unsaved.project && u.path == unsaved.path)
+                && !out.iter().any(|u: &UnsavedTab| {
+                    u.project == unsaved.project && u.path.is_some() && u.path == unsaved.path
+                })
             {
                 out.push(unsaved);
             }
@@ -772,7 +772,7 @@ pub fn unsaved_in_tab(
         !p.tabs.iter().any(|other| {
             other.id != tab
                 && matches!(&other.kind,
-            TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } if path == &u.path)
+            TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } if Some(path) == u.path.as_ref())
         })
     }))
 }
@@ -826,6 +826,15 @@ pub fn close_pane(
 
     let t = tab_mut(ws, project, tab)?;
     crate::layout::close(&mut t.tree, pane)?;
+    if let TabKind::Untitled { dirty, .. } = &mut t.kind
+        && !t
+            .tree
+            .panes
+            .values()
+            .any(|pane| pane.kind == PaneKind::Editor)
+    {
+        *dirty = false;
+    }
     bump(ws);
     Ok(())
 }
@@ -2371,7 +2380,7 @@ pub fn repair_after_salvage(ws: &mut Workspace) {
 pub fn clear_dirty_flags(ws: &mut Workspace) {
     for p in ws.projects.values_mut() {
         for t in &mut p.tabs {
-            if let TabKind::File { dirty, .. } = &mut t.kind {
+            if let TabKind::File { dirty, .. } | TabKind::Untitled { dirty, .. } = &mut t.kind {
                 *dirty = false;
             }
         }
@@ -2723,18 +2732,19 @@ fn validate_windows(ws: &Workspace) -> Result<()> {
 /// [`unsaved_in_tab`] cannot answer differently about the same tab — which they would
 /// eventually, as one of them grew a case the other did not.
 fn describe_unsaved(id: ProjectId, p: &Project, t: &Tab) -> Option<UnsavedTab> {
-    let (TabKind::File { path, dirty: true }
-    | TabKind::ClipboardDiff {
-        path, dirty: true, ..
-    }) = &t.kind
-    else {
-        return None;
+    let path = match &t.kind {
+        TabKind::File { path, dirty: true }
+        | TabKind::ClipboardDiff {
+            path, dirty: true, ..
+        } => Some(path.clone()),
+        TabKind::Untitled { dirty: true, .. } => None,
+        _ => return None,
     };
     Some(UnsavedTab {
         tab: t.id,
         project: id,
         project_name: p.name.clone(),
-        path: path.clone(),
+        path,
         // `TabKind::title` rather than a second basename computation here: the dialog names
         // the tab the user is looking at, so it has to be the string the tab strip drew.
         title: t.kind.title(),
@@ -3665,7 +3675,7 @@ mod tests {
         assert_eq!(tabs[0].title, "main.rs");
         assert_eq!(
             tabs[0].path,
-            PathBuf::from("/home/dev/work/cide/src/main.rs")
+            Some(PathBuf::from("/home/dev/work/cide/src/main.rs"))
         );
 
         assert_eq!(

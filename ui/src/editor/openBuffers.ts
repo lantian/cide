@@ -65,11 +65,13 @@ export function focusedTabOf(boot: WorkspaceFocus | null): string | null {
 /** Writes the buffer to disk. Resolves once the write has succeeded. */
 type Saver = () => Promise<void>
 
-const savers = new Map<string, Saver>()
+export class SaveCancelled extends Error {}
+
+const savers = new Map<string, { save: Saver; includeInSaveAll?: () => boolean }>()
 
 /** Called by `EditorPane` on mount. Replacing an entry is normal: a tab can remount. */
-export function registerBuffer(tab: string, save: Saver): void {
-  savers.set(tab, save)
+export function registerBuffer(tab: string, save: Saver, includeInSaveAll?: () => boolean): void {
+  savers.set(tab, { save, ...(includeInSaveAll ? { includeInSaveAll } : {}) })
 }
 
 export function unregisterBuffer(tab: string): void {
@@ -94,7 +96,7 @@ export function canSaveAll(tabs: readonly string[]): boolean {
  */
 export function saveTab(tab: string | null): Promise<void> | null {
   if (tab === null) return null
-  const save = savers.get(tab)
+  const save = savers.get(tab)?.save
   if (save === undefined) return null
   try {
     return save()
@@ -117,21 +119,23 @@ export function saveTab(tab: string | null): Promise<void> | null {
 export async function saveAll(tabs: readonly string[]): Promise<{ failed: string[] }> {
   const failed: string[] = []
   for (const tab of tabs) {
-    const save = savers.get(tab)
+    const save = savers.get(tab)?.save
     if (!save) {
       failed.push(tab)
       continue
     }
     try {
       await save()
-    } catch {
+    } catch (error) {
       failed.push(tab)
+      if (error instanceof SaveCancelled) break
     }
   }
   return { failed }
 }
 
 /** For tests and diagnostics. */
-export function registeredBuffers(): string[] {
-  return [...savers.keys()]
+export function registeredBuffers(forSaveAll = false): string[] {
+  return [...savers].flatMap(([tab, { includeInSaveAll }]) =>
+    !forSaveAll || (includeInSaveAll?.() ?? true) ? [tab] : [])
 }

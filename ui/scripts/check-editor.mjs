@@ -140,6 +140,7 @@ try {
       'src/editor/lineEndings.ts',
       'src/editor/byteSize.ts',
       'src/editor/openBuffers.ts',
+      'src/editor/detectPastedLanguage.ts',
       'src/editor/revealRequest.ts',
       'src/editor/languages.ts',
       'src/editor/highlight.ts',
@@ -258,6 +259,22 @@ try {
     load('lineEndings.js')
   const { exceedsBytes, utf8ByteLength } = load('byteSize.js')
   const buffers = load('openBuffers.js')
+  const { detectPastedLanguage, PASTE_SAMPLE_LIMIT } = load('detectPastedLanguage.js')
+  for (const [text, extension] of [
+    ['#!/usr/bin/env -S python3 -u\nprint(42)', 'py'],
+    ['#!/bin/bash\necho 42', 'sh'],
+    ['{"name": "draft", "values": [1, 2]}', 'json'],
+    ['pub fn value() -> u32 { 42 }', 'rs'],
+    ['package main\n\nfunc main() {}', 'go'],
+    ['def value():\n    return 42', 'py'],
+    ['export interface Draft { name: string }', 'ts'],
+    ['A note with the expression x = 1.', null],
+    ['{"unfinished": [', null],
+    ['fn value() {}\ndef value():\n    return 42', null],
+    [`[${' '.repeat(PASTE_SAMPLE_LIMIT)}]`, null],
+  ]) {
+    eq(detectPastedLanguage(text), extension, `language detection for ${text.slice(0, 40)}`)
+  }
   const reveal = load('revealRequest.js')
   const {
     basename,
@@ -1866,6 +1883,17 @@ try {
     const result = await buffers.saveAll(['tab-b', 'tab-rejects', 'nope', 'tab-a'])
     eq(result.failed, ['tab-rejects', 'nope'], 'saveAll: reports what it could not write')
     eq(saved, ['tab-b', 'tab-a'], 'saveAll: and wrote the rest, in the order it was given')
+
+    buffers.registerBuffer('untouched-draft', async () => { saved.push('draft') }, () => false)
+    buffers.registerBuffer('cancelled-draft', async () => { throw new buffers.SaveCancelled() })
+    ok(!buffers.registeredBuffers(true).includes('untouched-draft'), 'Save All skips untouched drafts')
+    ok(buffers.saveTab('untouched-draft') !== null, 'Save can explicitly name an empty draft')
+    saved.length = 0
+    eq(await buffers.saveAll(['cancelled-draft', 'tab-b']), { failed: ['cancelled-draft'] },
+      'cancelling Save As prevents Save and Close from succeeding')
+    eq(saved, [], 'cancelling Save As stops the batch')
+    buffers.unregisterBuffer('untouched-draft')
+    buffers.unregisterBuffer('cancelled-draft')
 
     buffers.unregisterBuffer('tab-a')
     eq(buffers.saveTab('tab-a'), null, 'unregisterBuffer: the tab is gone')
@@ -5051,6 +5079,8 @@ try {
         'src/keys/dispatch.ts',
         // An embedded reader's local Go to Line must never record its synthetic reveal key.
         'src/overlays/GoToLine.tsx',
+        // First Save restores the caret in the same tab as its draft takes on a path.
+        'src/panes/UntitledPane.tsx',
         // Fixtures and the surface that answers a reveal rather than making one.
         'src/editor/EditorSurface.tsx',
       ])
@@ -5061,11 +5091,10 @@ try {
        * section 12 records — a pin written against raw source certifies the prose rather than
        * the code.
        */
-      const offenders = execFileSync('grep', ['-rl', 'requestReveal(', 'src'], {
-        encoding: 'utf8',
-      })
-        .split('\n')
-        .filter((f) => f !== '' && !allowed.has(f))
+      const offenders = readdirSync('src', { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile() && /\.[jt]sx?$/.test(entry.name))
+        .map(entry => join(entry.parentPath, entry.name))
+        .filter((f) => !allowed.has(f))
         .filter((f) => /requestReveal\(/.test(stripJs(readFileSync(f, 'utf8'))))
       eq(
         offenders,
@@ -6213,7 +6242,7 @@ try {
       + 'means the text stopped changing, and a person reading a dirty file and scrolling would '
       + 'otherwise never get a save')
     {
-      const cleanup = surface.slice(surface.lastIndexOf('return () => {'))
+      const cleanup = surface.slice(surface.indexOf('viewRef.current = null'), surface.indexOf('}, [path, reloadKey])'))
       ok(/disarm\(\)/.test(cleanup),
         'THE MOST IMPORTANT LINE: the build effect\'s cleanup clears both timers. A `reloadKey` '
         + 'bump rebuilds the view, and a destroyed CodeMirror view still answers '

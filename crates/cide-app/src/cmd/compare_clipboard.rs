@@ -4,11 +4,14 @@
 use crate::workspace_state::WorkspaceState;
 use cide_core::{CoreError, Result, workspace};
 use cide_ipc::shared_document::SharedDocumentSnapshot;
-use cide_ipc::{PaneKind, ProjectId, TabId, TabKind, Workspace};
+use cide_ipc::{
+    FileStamp, PaneKind, ProjectId, Tab, TabId, TabKind, Workspace, untitled_document_key,
+};
 use parking_lot::Mutex;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use tauri::State;
 
@@ -24,14 +27,34 @@ struct Document {
     tabs: HashSet<TabId>,
 }
 
-fn file_path(kind: &TabKind) -> Option<&PathBuf> {
-    match kind {
-        TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } => Some(path),
+fn document_key(tab: &Tab) -> Option<Cow<'_, Path>> {
+    match &tab.kind {
+        TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } => {
+            Some(Cow::Borrowed(path))
+        }
+        TabKind::Untitled { .. }
+            if tab
+                .tree
+                .panes
+                .values()
+                .any(|pane| pane.kind == PaneKind::Editor) =>
+        {
+            Some(Cow::Owned(untitled_document_key(tab.id).into()))
+        }
         _ => None,
     }
 }
 
 impl Comparisons {
+    pub(super) fn mark_untitled_saved(&self, tab: TabId, text: &str, stamp: Option<FileStamp>) {
+        let key = PathBuf::from(untitled_document_key(tab));
+        if let Some(doc) = self.documents.lock().get_mut(&key) {
+            doc.snapshot.saved_text = text.replace("\r\n", "\n").replace('\r', "\n");
+            doc.snapshot.stamp = stamp;
+            doc.snapshot.version = doc.snapshot.version.saturating_add(1);
+        }
+    }
+
     /// A workspace mutation is also the lifetime boundary. Renames move the document by
     /// tab identity; closing the last view releases it. Clipboard snapshots are independent.
     pub fn reconcile(&self, ws: &Workspace) {
@@ -55,13 +78,14 @@ impl Comparisons {
         let previous = std::mem::take(&mut *docs);
         for (path, mut doc) in previous {
             let next = tabs.iter().find_map(|t| {
-                let candidate = file_path(&t.kind)?;
-                (candidate == &path || doc.tabs.contains(&t.id)).then(|| candidate.clone())
+                let candidate = document_key(t)?;
+                (candidate.as_ref() == path || doc.tabs.contains(&t.id))
+                    .then(|| candidate.into_owned())
             });
             if let Some(path) = next {
                 doc.tabs = tabs
                     .iter()
-                    .filter(|t| file_path(&t.kind) == Some(&path))
+                    .filter(|t| document_key(t).as_deref() == Some(path.as_path()))
                     .map(|t| t.id)
                     .collect();
                 docs.insert(path, doc);
@@ -191,7 +215,7 @@ impl Comparisons {
             .projects
             .values()
             .flat_map(|p| &p.tabs)
-            .filter(|t| file_path(&t.kind) == Some(path))
+            .filter(|t| document_key(t).as_deref() == Some(path.as_path()))
             .map(|t| t.id)
             .collect();
         if tabs.is_empty() {

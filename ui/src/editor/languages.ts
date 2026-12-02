@@ -78,6 +78,7 @@ export interface ScratchType {
   readonly label: string
   /** The extension, without the dot. Lowercase letters and digits; Rust refuses anything else. */
   readonly ext: string
+  readonly filename?: boolean
 }
 
 /**
@@ -304,6 +305,14 @@ export function foldSpecs(): Readonly<Record<string, FoldSpec>> {
   return Object.fromEntries(folds)
 }
 
+/** File types a draft may use, including contributions and whole-filename associations. */
+export function fileTypes(): readonly ScratchType[] {
+  const extensions = [...byExtension].flatMap(([ext, { label }]) =>
+    ext === PLAIN_TEXT.ext ? [] : [{ ext, label }])
+  const filenames = [...byName].map(([ext, { label }]) => ({ ext, label, filename: true }))
+  return [PLAIN_TEXT, ...extensions, ...filenames]
+}
+
 /**
  * The rows [`SCRATCH_TYPES`] offers for a typed query, best first.
  *
@@ -342,9 +351,9 @@ export function foldSpecs(): Readonly<Record<string, FoldSpec>> {
  * An empty query is every row, in list order — which is what makes the popup's initial state
  * the same list it has always shown.
  */
-export function filterScratchTypes(query: string): readonly ScratchType[] {
+export function filterScratchTypes(query: string, types = SCRATCH_TYPES): readonly ScratchType[] {
   const q = query.trim().toLowerCase()
-  if (q === '') return SCRATCH_TYPES
+  if (q === '') return types
   const tier = (type: ScratchType): number => {
     const ext = type.ext.toLowerCase()
     const label = type.label.toLowerCase()
@@ -355,7 +364,7 @@ export function filterScratchTypes(query: string): readonly ScratchType[] {
     if (ext.includes(q)) return 4
     return 5
   }
-  return SCRATCH_TYPES.map((type, index) => ({ type, index, tier: tier(type) }))
+  return types.map((type, index) => ({ type, index, tier: tier(type) }))
     .filter((row) => row.tier < 5)
     // Ties by list order, so the ordering is total and the top row for a given query never
     // depends on `Array.prototype.sort`'s stability guarantees for a comparator that returned 0.

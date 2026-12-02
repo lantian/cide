@@ -1900,6 +1900,12 @@ export function windowRole(): 'shell' | 'pane' | 'tab' {
  * of what a CRLF file's endings were; see `editor/lineEndings.ts`.
  */
 export const file = {
+  openUntitled: (project: ProjectId) => invoke<TabId>('tab_open_untitled', { project }),
+  setUntitledType: (project: ProjectId, tab: TabId, fileType: import('./generated').UntitledFileType) =>
+    invoke<void>('tab_set_untitled_type', { project, tab, fileType }),
+  saveUntitled: (project: ProjectId, tab: TabId, text: string) =>
+    invoke<string | null>('tab_save_untitled', { project, tab, text }),
+
   /** Open a file tab, or activate the one already showing this path. */
   open: (projectId: ProjectId, path: string) =>
     invoke<TabId>('tab_open_file', { project: projectId, path }),

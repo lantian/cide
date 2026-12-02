@@ -50,7 +50,7 @@ import { Modal } from './ModalShell'
 import { PickerFrame, PickerInput, PickerList, PickerRow, PickerStatus } from '@/kit/components/Overlay'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { SCRATCH_TYPES, defaultScratchType, filterScratchTypes } from '@/editor/languages'
+import { SCRATCH_TYPES, defaultScratchType, filterScratchTypes, type ScratchType as FileType } from '@/editor/languages'
 import { focusedTabPath } from '@/keys/target'
 import { useWorkspace } from '@/store/workspace'
 import { matchCounter } from './format'
@@ -63,7 +63,19 @@ export interface ScratchTypeProps {
   onCreate: (ext: string) => void
 }
 
-export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
+interface DocumentTypeProps {
+  onDismiss: () => void
+  document: {
+    options: readonly FileType[]
+    selected: number
+    onSelect: (type: FileType) => void
+  }
+}
+
+export function ScratchType(props: ScratchTypeProps | DocumentTypeProps) {
+  const { onDismiss } = props
+  const document = 'document' in props ? props.document : undefined
+  const title = document ? 'Change file type' : 'New scratch file'
   /*
    * Read once, on open, and held — the same rule `GoToLine` and `StructurePicker` state. The
    * tab underneath can change while this box is up (a hook finishing, another window activating
@@ -76,7 +88,10 @@ export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
    */
   const boot = useWorkspace((s) => s.boot)
   const [query, setQuery] = useState('')
-  const shown = useMemo(() => filterScratchTypes(query), [query])
+  const shown = useMemo(
+    () => document ? filterScratchTypes(query, document.options) : filterScratchTypes(query),
+    [document, query],
+  )
   /*
    * The selection is an index into **`shown`**, not into `SCRATCH_TYPES`.
    *
@@ -89,7 +104,7 @@ export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
    * The lazy initialiser is what freezes the preselection: `useState(fn)` calls `fn` on the
    * first render and never again, so a later `boot` cannot move it under the user's fingers.
    */
-  const [at, setAt] = useState(() => defaultScratchType(focusedTabPath(boot)))
+  const [at, setAt] = useState(() => document?.selected ?? defaultScratchType(focusedTabPath(boot)))
   const field = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLDivElement | null>>([])
 
@@ -114,7 +129,8 @@ export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
     // Dismiss first, like every other picker: acting while the popup is still up leaves the
     // caret behind a scrim for a frame, and the file this opens wants the keyboard.
     onDismiss()
-    onCreate(type.ext)
+    if ('document' in props) props.document.onSelect(type)
+    else props.onCreate(type.ext)
   }
 
   /**
@@ -127,21 +143,23 @@ export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
    */
   const retype = (next: string) => {
     setQuery(next)
-    setAt(next.trim() === '' ? defaultScratchType(focusedTabPath(boot)) : 0)
+    setAt(next.trim() === '' ? document?.selected ?? defaultScratchType(focusedTabPath(boot)) : 0)
   }
 
   return (
     <Modal onDismiss={onDismiss}>
-      <PickerFrame label="New scratch file" narrow data-audit="scratchPopup">
-        <div className={styles.head}>New scratch file</div>
+      <PickerFrame label={title} narrow data-audit={document ? 'documentTypePopup' : 'scratchPopup'}>
+        <div className={styles.head}>{title}</div>
         <PickerInput
           lead={<Icon name="search" size={1} />}
-          trailing={matchCounter(shown.length, SCRATCH_TYPES.length)}
+          trailing={document
+            ? matchCounter(shown.length, document.options.length)
+            : matchCounter(shown.length, SCRATCH_TYPES.length)}
         >
           <input
             ref={field}
             data-audit="scratchFilter"
-            aria-label="Filter scratch file types"
+            aria-label={document ? 'Filter file types' : 'Filter scratch file types'}
             placeholder="Filter…"
             value={query}
             onChange={(ev) => retype(ev.target.value)}
@@ -159,10 +177,10 @@ export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
         {shown.length === 0 ? (
           <PickerStatus data-audit="scratchNoMatch">No type matches ‘{query.trim()}’.</PickerStatus>
         ) : (
-          <PickerList aria-label="Scratch file type">
+          <PickerList aria-label={document ? 'File type' : 'Scratch file type'}>
             {shown.map((type, index) => (
               <PickerRow
-                key={type.ext}
+                key={`${type.filename ? '' : '.'}${type.ext}`}
                 ref={(el) => {
                   rows.current[index] = el
                 }}
@@ -177,7 +195,7 @@ export function ScratchType({ onDismiss, onCreate }: ScratchTypeProps) {
                 <span className={styles.label}>{type.label}</span>
                 {/* The extension, because it is what the file will actually be called and what
                     decides the highlighting — `scratch.rs`, not "a Rust file". */}
-                <span className={styles.ext}>.{type.ext}</span>
+                <span className={styles.ext}>{type.filename ? '' : '.'}{type.ext}</span>
               </PickerRow>
             ))}
           </PickerList>

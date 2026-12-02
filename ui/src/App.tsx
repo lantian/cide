@@ -1290,7 +1290,7 @@ export function App() {
    * on something other than what the `when` clause was evaluated against.
    */
   const focused = (() => {
-    const tab = activeProject?.tabs.find((t) => t.id === activeProject.activeTab)
+    const tab = activeProject?.tabs.find((t) => t.id === (tabRole?.tab ?? activeProject.activeTab))
     if (!tab) return undefined
     const pane = tab.tree.panes[tab.tree.focused]
     if (!pane) return undefined
@@ -2519,6 +2519,9 @@ export function App() {
            * and the caret position went on describing a file the user had clicked away from.
            */
           editorFocused={focused?.pane.kind === 'editor'}
+          untitled={activeProjectId && focused?.pane.kind === 'editor' && focused.tab.kind.kind === 'untitled'
+            ? { project: activeProjectId, tab: focused.tab.id, fileType: focused.tab.kind.fileType }
+            : undefined}
           /*
            * A crumb of the open file's path trail, straight to `file.reveal` and to nothing
            * else. Identical routing to `Explorer`'s ⌖ button above and to a Ctrl+click on a
@@ -2670,6 +2673,7 @@ const WorkspaceContent = memo(function WorkspaceContent({
                     // Not bare `activateTab`: a console tab should arrive with the caret in its
                     // terminal, not on the strip's button — `panes/activateTab.ts`.
                     onActivate={(id) => void activateTabFocused(activeProject.id, id)}
+                    onNewFile={() => void fileApi.openUntitled(activeProject.id).catch(notifyFailure)}
                     onClose={(id) => void closeTab(activeProject.id, id)}
                     onCloseMany={(ids) => void closeTabs(activeProject.id, ids)}
                     onReorder={(id, before) => void reorderTab(activeProject.id, id, before)}
@@ -2892,7 +2896,7 @@ const TabPane = memo(function TabPane({
       // strip's × cover it, and the cluster sat on the code being read. Once the tab is split
       // that argument is gone — the new pane has no × of its own, so there was no way to close
       // it — and every pane in it gets the cluster, whose close is pane-scoped (`clusterPlan`).
-      bare={(tabKind.kind === 'file' || tabKind.kind === 'clipboardDiff') && paneCount <= 1}
+      bare={(tabKind.kind === 'file' || tabKind.kind === 'clipboardDiff' || tabKind.kind === 'untitled') && paneCount <= 1}
       onFocus={() => void focusPane(project, tab, pane.id)}
       // `row` is a tile beside this one, in this pane's own row — the axis
       // the command layer routes to `add_tile`. The row gesture is on the
@@ -3000,6 +3004,7 @@ const TabPane = memo(function TabPane({
         primarySession={primarySession}
         diff={tabKind.kind === 'diff' ? tabKind.spec : undefined}
         editor={editor}
+        untitled={tabKind.kind === 'untitled' ? { tab, draft: tabKind } : undefined}
         restore={restore}
         roots={roots}
         onOpenPath={onOpenPath}
@@ -3029,8 +3034,8 @@ const TabPane = memo(function TabPane({
          * through this callback's second argument since M4 — and which this
          * call site wrote `(tab) =>` and discarded.
          *
-         * The editor is the only pane kind that needs it, and needs it because
-         * the hiding here is pure CSS: a background tab's panes are mounted,
+         * The editor status readout and terminal prompt matcher use it because
+         * the hiding here is pure CSS. A background tab's panes are mounted,
          * laid out at full size and painting, so nothing below can tell them
          * from the visible one. Without it the status bar's file readout was
          * claimed by whichever restored tab's `file_read` resolved last, and a

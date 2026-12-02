@@ -475,6 +475,7 @@ function overflowLabel(tab: Tab): string {
       }
       return 'Claude'
     case 'claudeFull':
+    case 'untitled':
       return tab.kind.title
     case 'clipboardDiff':
       return `${basename(tab.kind.path)} vs Clipboard`

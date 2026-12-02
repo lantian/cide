@@ -189,7 +189,7 @@ mod tests {
                 tab,
                 project,
                 project_name: "cide".into(),
-                path: PathBuf::from("/home/dev/work/cide/src/main.rs"),
+                path: Some(PathBuf::from("/home/dev/work/cide/src/main.rs")),
                 title: "main.rs".into(),
             }],
         };

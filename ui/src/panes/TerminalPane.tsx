@@ -51,6 +51,7 @@ import {
 } from '@/ipc/client'
 
 export interface TerminalPaneProps {
+  onScreen?: boolean | undefined
   /** A paired restored pane must spawn its conversation instead of adopting a dead child. */
   forceSpawn?: boolean | undefined;
   pane: Pane
@@ -249,6 +250,7 @@ async function sessionFor(paneId: string, spec: TerminalSpec, geometry: Geometry
 
 export function TerminalPane({
   pane,
+  onScreen,
   cwd,
   project,
   primarySession,
@@ -1039,7 +1041,7 @@ export function TerminalPane({
     resumable,
   })
 
-  const userInputs = useUserInputs(pane, project)
+  const userInputs = useUserInputs(pane, project, onScreen)
   return (
     <div className={terminalStyles.column}>
       {userInputs.show && <UserInputRecap feature={userInputs} />}

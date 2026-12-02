@@ -134,7 +134,7 @@ export function CloseConfirm({
                 mark={<Dot tone="accent" label="Unsaved" />}
                 name={row.name}
                 where={row.where}
-                full={tab.path}
+                full={tab.path ?? undefined}
               />
             )
           })}

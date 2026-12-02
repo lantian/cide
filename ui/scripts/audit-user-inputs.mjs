@@ -25,6 +25,7 @@ writeFileSync(join(dir, 'main.tsx'), `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import { createTerminal, promoteWebgl, releaseWebgl, retheme, ensureSearch, searchOptions, concreteColor } from '@/terminal/xterm';
 import { highlightUserInputs } from '@/terminal/userInputHighlight';
+import { UserInputIndex } from '@/terminal/userInputIndex';
 import { followUserInputs } from '@/terminal/userInputNavigation';
 import { useTerminalFind } from '@/terminal/findStore';
 import { Recap } from '@/kit/components/Recap';
@@ -36,6 +37,11 @@ import { getHost, openTerminal, destroyHost } from '@/layout/paneHosts';
 import '@/styles/tokens.css'; import '@/styles/fonts.css';
 document.body.style.background='var(--panel)';
 let handle, painter;
+function paintFixture(harness) {
+ const index=new UserInputIndex(handle.term,harness,[{ordinal:1,text:'Привет мир'}]);
+ const painter=highlightUserInputs(index,'test');
+ return {dispose(){painter.dispose();index.dispose();}};
+}
 function Fixture() { const [expanded, setExpanded]=React.useState(false); const [status,setStatus]=React.useState();const [text,setText]=React.useState('Привет мир\\nПроверь перенос панели, поиск и тему.\\n\\nИстория относится к разговору.');window.recapText=setText;window.recapStatus=setStatus;return <div id="fixture" style={{height:480,width:800,display:'flex',flexDirection:'column'}}>
 <Recap text={text} ordinal={2} total={2} expanded={expanded} status={status} onFirst={()=>{}} onPrevious={()=>{}} onNext={()=>{}} onLatest={()=>{}} onExpand={()=>setExpanded(!expanded)}/>
 <div id="terminal" style={{flex:1,minHeight:0}}/></div>; }
@@ -54,6 +60,7 @@ sessionJournal.onUserInputsChanged=async()=>()=>{};
 const transcriptText=page=>page.inputs.map(input=>'› '+input.text.replaceAll('\\n','\\r\\n  ')+'\\r\\n\\r\\n• Response\\r\\n\\r\\n').join('')+'› draft';
 function TranscriptFixture({renderer,conversationId='actual-thread'}) {
  const slot=React.useRef(null);
+ const [onScreen,setOnScreen]=React.useState(true);window.setPaneVisible=setOnScreen;
  const [conversation,setConversation]=React.useState(conversationId);window.resumeConversation=setConversation;
  React.useEffect(()=>{
   const host=getHost(transcriptPane.id);slot.current.appendChild(host.el);
@@ -66,9 +73,9 @@ function TranscriptFixture({renderer,conversationId='actual-thread'}) {
   const observer=new ResizeObserver(()=>terminal.fit.fit());observer.observe(slot.current);
   return()=>{observer.disconnect();destroyHost(transcriptPane.id);};
  },[]);
- const feature=useUserInputs({...transcriptPane,conversation},'transcript-project');
- return <div data-kind="claude" style={{height:480,width:800,display:'flex',flexDirection:'column'}}>
-  <UserInputRecap feature={feature}/><div ref={slot} style={{flex:1,minHeight:0,position:'relative'}}/>
+ const feature=useUserInputs({...transcriptPane,conversation},'transcript-project',onScreen);
+ return <div data-kind="claude" style={{height:480,width:800,display:'flex',flexDirection:'column',visibility:onScreen?'visible':'hidden'}}>
+  {feature.show && <UserInputRecap feature={feature}/>}<div ref={slot} style={{flex:1,minHeight:0,position:'relative'}}/>
  </div>;
 }
 window.transcriptProbe=async(theme,renderer)=>{
@@ -125,7 +132,8 @@ window.altNavigationProbe=async()=>{
  const draw=()=>new Promise(r=>terminal.write('\\x1b[?1049h\\x1b[?1000h\\x1b[?1006h\\x1b[2J\\x1b[H'+history.slice(offset,offset+terminal.rows-1).join('\\r\\n')+'\\x1b['+terminal.rows+';1H› draft',r));
  await draw();const followed=[],outbound=[];let stopped=false;
  const writer=terminal.onData(data=>{outbound.push(data);if(stopped)return;for(const match of data.matchAll(/\\x1b\\[<(64|65);\\d+;\\d+M/g)){offset=Math.max(0,Math.min(history.length-terminal.rows+1,offset+(match[1]==='64'?-3:3)));void draw();}});
- const nav=followUserInputs(handle,'codex',entries,ordinal=>followed.push(ordinal));
+ const index=new UserInputIndex(terminal,'codex',entries);
+ const nav=followUserInputs(handle,index,ordinal=>followed.push(ordinal));
  const moved=await nav.reveal(1),atFirst=offset,encoded=outbound.every(data=>/^\\x1b\\[<(64|65);\\d+;\\d+M$/.test(data));
  const movedForward=await nav.reveal(3),atThird=offset;
  const rect=terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
@@ -137,8 +145,55 @@ window.altNavigationProbe=async()=>{
  const pending=nav.reveal(1);terminal.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift',bubbles:true}));const cancelled=await pending;
  stopped=true;await new Promise(r=>terminal.write('\\x1b[?1000l\\x1b[2J\\x1b[Hno retained prompt\\x1b['+terminal.rows+';1H› draft',r));
  const count=outbound.length,unsupported=await nav.reveal(2),noTypedKeys=outbound.length===count;
- nav.dispose();writer.dispose();terminal.reset();await new Promise(r=>terminal.write(transcriptText(inputPage),r));await new Promise(r=>setTimeout(r,90));
+ nav.dispose();index.dispose();writer.dispose();terminal.reset();await new Promise(r=>terminal.write(transcriptText(inputPage),r));await new Promise(r=>setTimeout(r,90));
  return {moved,atFirst,movedForward,atThird,encoded,reports:count,context,cancelled,unsupported,noTypedKeys};
+};
+window.workProbe=async()=>{
+ const id='boundary-work';
+ root.render(<TranscriptFixture key={id} renderer="dom" conversationId={id}/>);
+ await new Promise(r=>setTimeout(r,650));
+ const term=handle.term, buffer=term.buffer.normal;
+ const write=data=>new Promise(r=>term.write(data,r));
+ const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+ const getLine=buffer.getLine;
+ let reads=0,translations=0;
+ buffer.getLine=function(row){
+  reads++;
+  const line=getLine.call(this,row);
+  if(line){
+   const translate=line.translateToString;
+   line.translateToString=function(...args){translations++;return translate.apply(this,args);};
+  }
+  return line;
+ };
+ const counts=()=>({reads,translations});
+ const reset=()=>{reads=0;translations=0;};
+ const selected=()=>document.querySelector('[aria-label="User input recap"] [aria-live="polite"]')?.textContent;
+ const results=[];
+ try{
+  for(const [highlightUserInput,showRecap] of [[true,false],[false,true],[true,true]]){
+   useWorkspace.setState(s=>({boot:{...s.boot,workspace:{...s.boot.workspace,settings:{...s.boot.workspace.settings,
+    terminal:{...s.boot.workspace.settings.terminal,highlightUserInput,showRecap}}}}}));
+   await settle();
+   term.reset();
+   await write('› macos CI failed:\\r\\n  Diagnostic message\\r\\n  Third line\\r\\n• answer\\r\\n'+'output\\r\\n'.repeat(5000)+'› draft');
+   await settle();
+   reset();
+   await write('\\x1b[?25l\\x1b[?25h');await settle();
+   const cursor=counts();reset();
+   term.scrollToTop();await settle();term.scrollToBottom();await settle();
+   const scroll=counts();
+   if(showRecap){document.querySelector('[aria-label="First input"]').click();await settle();}
+   window.setPaneVisible(false);await settle();reset();
+   await write('\\r\\n› Implement the plan.');await write('\\r\\n• answer\\r\\n› draft');await settle();
+   const hidden=counts();reset();
+   window.setPaneVisible(true);await settle();
+   const resumed=counts();
+   results.push({highlightUserInput,showRecap,rows:term.rows,length:buffer.length,cursor,scroll,hidden,resumed,selected:selected(),
+    rails:term.element.querySelectorAll('[data-user-input-rails] > div').length});
+  }
+ }finally{buffer.getLine=getLine;}
+ return results;
 };
 window.boundaryProbe=async(renderer,alt)=>{
  const id='boundary-'+renderer+'-'+alt;
@@ -219,7 +274,7 @@ window.probe = async (theme, renderer, harness, alt) => {
  const marker=harness==='codex'?'›':'❯'; const answer=harness==='codex'?'•':'⏺';
  const text=(alt?'\\x1b[?1049h':'') + marker+' Привет мир\\r\\n\\r\\n'+answer+' Привет мир — ответ модели\\r\\n\\r\\n'+marker+' Привет мир';
  await new Promise(resolve=>handle.term.write(text,resolve));
- painter=highlightUserInputs(handle,'test',harness,[{text:'Привет мир'}]);
+ painter=paintFixture(harness);
  await new Promise(resolve=>setTimeout(resolve,350));
  window.currentTerm=handle.term;
  const screen=document.querySelector('.xterm-screen');
@@ -260,7 +315,7 @@ window.nativeColorProbe=async(alt)=>{
  };
  const before=colors(),options=[];
  const original=term.registerDecoration;term.registerDecoration=function(opts){options.push(opts);return original.call(this,opts)};
- painter=highlightUserInputs(handle,'test','codex',[{text:'Привет мир'}]);
+ painter=paintFixture('codex');
  await new Promise(r=>setTimeout(r,80));term.registerDecoration=original;
  const result={before,after:colors(),rails:document.querySelectorAll('[data-user-input-rails] > div').length,
   overridesForeground:options.some(o=>o.foregroundColor!==undefined),
@@ -268,7 +323,7 @@ window.nativeColorProbe=async(alt)=>{
   canvas:!!term.element.querySelector('canvas')};
  painter.dispose();await new Promise(r=>setTimeout(r,80));
  result.disabled=colors();result.disabledRails=document.querySelectorAll('[data-user-input-rails] > div').length;
- painter=highlightUserInputs(handle,'test','codex',[{text:'Привет мир'}]);await new Promise(r=>setTimeout(r,80));
+ painter=paintFixture('codex');await new Promise(r=>setTimeout(r,80));
  return result;
 };
 window.scrollProbe=async(alt)=>{
@@ -307,7 +362,14 @@ window.scrollProbe=async(alt)=>{
   if(Math.abs(parseFloat(rail.style.top)+term.buffer.active.viewportY*document.querySelector('.xterm-screen').clientHeight/term.rows)>.1)misplaced++;
  }
  term.registerDecoration=original;observer.disconnect();
- return {registrations,cursorRegistrations,removals,gaps,misplaced,wheelViewport,viewport:term.buffer.active.viewportY,
+ let markerLines;
+ if(alt){
+  // Insert a line above the mark, then redraw the same text at its original coordinates.
+  // EL leaves the shifted marker alive. The cell decoration must return to row zero.
+  await new Promise(r=>term.write('\\x1b[H\\x1b[L› Привет мир\\r\\n\\x1b[2K\\r\\n• Model response\\r\\n› draft\\x1b[K',r));
+  await pause();markerLines=term.markers.map(marker=>marker.line);
+ }
+ return {registrations,cursorRegistrations,removals,gaps,misplaced,wheelViewport,markerLines,viewport:term.buffer.active.viewportY,
   grounds:[...document.querySelectorAll('.xterm-rows > div')].filter(row=>row.style.backgroundColor).length};
 };
 window.repaint=async()=>{await new Promise(resolve=>handle.term.write('\\x1b[H\\x1b[2J• Привет мир\\r\\n› черновик',resolve));await new Promise(r=>setTimeout(r,300));return document.querySelectorAll('[data-user-input-rails] > div').length};
@@ -371,6 +433,7 @@ try {
    // before render, while our rail survives. Normal-buffer scrolling retires no markers.
    assert.equal(result.registrations,alt?20:0,'only xterm-retired markers need replacement');
    assert.equal(result.removals,0,'rails are never removed during scrolling');assert.equal(result.gaps,0);assert.equal(result.misplaced,0);
+   if(alt)assert.deepEqual(result.markerLines,[0],'a cursor-addressed redraw must restore shifted live markers');
    if(!alt)assert(result.wheelViewport>0,'wheel events must actually scroll the buffer');
    if(renderer==='dom')assert.equal(result.grounds,1,'DOM backgrounds follow the correct visible row');
   }
@@ -438,6 +501,17 @@ try {
   assert(altNavigation.encoded);assert(altNavigation.reports>0);assert.equal(altNavigation.context,2);
   assert.equal(altNavigation.cancelled,'cancelled');assert.equal(altNavigation.unsupported,'unsupported');assert(altNavigation.noTypedKeys);
  }
+ const work=await evaluate('window.workProbe()');
+ for(const sample of work){
+  assert(sample.length>=5000);
+  assert(sample.cursor.reads<=sample.rows && sample.cursor.translations<=sample.rows,'at most one live-screen scan per parsed write');
+  assert.deepEqual(sample.scroll,{reads:0,translations:0},'native scroll reuses the index');
+  assert.deepEqual(sample.hidden,{reads:0,translations:0},'background output performs no scans');
+  assert(sample.resumed.reads<=sample.rows+3 && sample.resumed.translations<=sample.rows+3,'one catch-up scan covers the live screen and three newly scrolled rows');
+  assert.equal(sample.rails,sample.highlightUserInput?2:0,'both retained submissions are painted on return');
+  if(sample.showRecap)assert.equal(sample.selected,'1 / 3','background output preserves manual selection');
+ }
+ console.log('highlight work',JSON.stringify(work));
  for(const renderer of ['dom','webgl'])for(const alt of [false,true]){
   const cases=await evaluate('window.boundaryProbe('+JSON.stringify(renderer)+','+alt+')');
   writeFileSync(join(dir,'boundary-'+renderer+'-'+alt+'.json'),JSON.stringify(cases,null,2));
@@ -456,5 +530,5 @@ try {
   }
   console.log('recap stability',renderer,alt?'alternate':'normal',cases.length,'layouts passed');
  }
- assert.equal(errors.length,0,JSON.stringify(errors));console.log('browser: 16 theme/renderer/harness/buffer cases, 4 Rust-transcript feature/resume cases, 8 normal/alternate navigation cases and 32 recap stability cases passed')
+ assert.equal(errors.length,0,JSON.stringify(errors));console.log('browser: 16 theme/renderer/harness/buffer cases, 4 Rust-transcript feature/resume cases, 8 normal/alternate navigation cases, 3 scan-work checks and 32 recap stability cases passed')
 }finally{ws?.close();child.kill();await new Promise(r=>server.httpServer.close(r))}

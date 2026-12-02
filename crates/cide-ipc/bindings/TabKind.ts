@@ -7,6 +7,7 @@ import type { MarketplaceId } from "./MarketplaceId";
 import type { RepoId } from "./RepoId";
 import type { SettingsSection } from "./SettingsSection";
 import type { SpecSubject } from "./SpecSubject";
+import type { UntitledFileType } from "./UntitledFileType";
 
 export type TabKind = { "kind": "claudeHome" } | { "kind": "conversation", id: string, title: string, } | { "kind": "claudeFull", title: string, 
 /**
@@ -43,7 +44,7 @@ export type TabKind = { "kind": "claudeHome" } | { "kind": "conversation", id: s
  * learnt the same way. `false` is also the right answer for such a tab: the user opened
  * it.
  */
-ephemeral: boolean, } | { "kind": "file", path: string, dirty: boolean, } | { "kind": "clipboardDiff", path: string, snapshotId: string, dirty: boolean, } | { "kind": "diff", spec: DiffSpec, 
+ephemeral: boolean, } | { "kind": "file", path: string, dirty: boolean, } | { "kind": "untitled", title: string, dirty: boolean, fileType: UntitledFileType | null, } | { "kind": "clipboardDiff", path: string, snapshotId: string, dirty: boolean, } | { "kind": "diff", spec: DiffSpec, 
 /**
  * A **preview** tab: the one slot a single click in the git panel is allowed to
  * re-point at another file. VS Code's preview tab, and taken deliberately.

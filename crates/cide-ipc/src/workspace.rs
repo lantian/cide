@@ -659,6 +659,12 @@ pub enum TabKind {
         path: PathBuf,
         dirty: bool,
     },
+    /// An editor that has not been saved to a filesystem path yet.
+    Untitled {
+        title: String,
+        dirty: bool,
+        file_type: Option<UntitledFileType>,
+    },
     /// An editable view of a live file against a process-local clipboard snapshot.
     /// Only the identifier is durable; startup turns these into ordinary file tabs.
     ClipboardDiff {
@@ -912,7 +918,7 @@ impl TabKind {
         match self {
             Self::ClaudeHome => "Claude".into(),
             Self::Conversation { title, .. } => title.clone(),
-            Self::ClaudeFull { title, .. } => title.clone(),
+            Self::ClaudeFull { title, .. } | Self::Untitled { title, .. } => title.clone(),
             Self::File { path, .. } => path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -940,6 +946,20 @@ impl TabKind {
             Self::Docs { title, .. } => title.clone(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UntitledFileType {
+    pub name: String,
+    pub extension: bool,
+    pub manual: bool,
+}
+
+/// A stable key for editor state and recovery data, separate from filesystem paths.
+pub fn untitled_document_key(tab: TabId) -> String {
+    format!("untitled:{tab}")
 }
 
 /// What a diff tab is *about*. Never what it contains.

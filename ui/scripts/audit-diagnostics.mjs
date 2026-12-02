@@ -208,8 +208,38 @@ try {
   await until(`document.querySelectorAll('${problems} [role="treeitem"]').length > 0`)
   assert.equal(await evaluate(`!!document.getElementById(document.querySelector('${problems} [role="tree"]').getAttribute('aria-activedescendant'))`), true, 'active descendant names a mounted row')
 
+  const usageDialog = `document.querySelector('[aria-label="Usages of ‘attemptsLeft’"]')`
+  const usageText = `${usageDialog}?.textContent`
+  const dependency = '/gomodcache/example.com/queue@v1.0.0/task.go'
+  await evaluate('window.searchUsages()')
+  await until(`${usageText}?.includes('Finding usages')`)
+  assert.deepEqual(await evaluate('window.usageRequest.args'), {
+    project: 'project', path: dependency, line: 38, column: 5,
+  })
+  await evaluate('window.setUsageProgress("Loading packages")')
+  await until(`${usageText}?.includes('Loading packages')`)
+  await evaluate('window.setUsageProgress("Error loading workspace — go: go.mod file not found")')
+  await until(`${usageText}?.includes('Finding usages') && !${usageText}?.includes('Loading packages')`)
+  assert.equal(await evaluate(`${usageText}.includes('Error loading workspace')`), false)
+  const rows = [114, 118].map(line => ({
+    path: dependency, rel: 'task.go', line, column: 3, endColumn: 15,
+    text: 't.attemptsLeft--', start: 2, end: 14,
+  }))
+  await evaluate(`window.usageRequest.resolve(${JSON.stringify({ kind: 'found', rows, truncated: false })})`)
+  await until(`${usageDialog}?.querySelectorAll('[data-audit="usageRow"]').length === 2`)
+  assert.equal(await evaluate(`${usageText}.includes('Finding usages')`), false)
+  await evaluate(`${usageDialog}.querySelector('[data-audit="usageRow"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`)
+  await until(`!${usageDialog}`)
+  assert.deepEqual(await evaluate('window.opened.at(-1)'), [dependency, 114, 3, 15])
+
+  await evaluate('window.searchUsages()')
+  await until(`${usageText}?.includes('Finding usages')`)
+  await evaluate('window.usageRequest.reject({ kind: "invalidInput", message: "Source is outside this project" })')
+  await until(`${usageText}?.includes('Find usages failed: Source is outside this project')`)
+  assert.equal(await evaluate(`${usageText}.includes('[object Object]')`), false)
+
   assert.equal(errors.length, 0, JSON.stringify(errors))
-  console.log('diagnostics browser audit: ok (opening race, large snapshots, navigation dividers, keyboard, filters, server controls, logs, themes and narrow viewport)')
+  console.log('diagnostics browser audit: ok (opening race, large snapshots, navigation dividers, keyboard, filters, server controls, logs, themes, narrow viewport and Find Usages)')
 } finally {
   ws?.close(); child?.kill(); await server?.httpServer.close()
   await new Promise(resolve=>setTimeout(resolve,150))

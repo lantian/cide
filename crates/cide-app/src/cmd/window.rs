@@ -313,10 +313,23 @@ pub fn window_close(
             // is still unguarded; see `intercept_close`, and the note in
             // `app_quit_requested`.
             WindowMode::Stacked => {
-                if !force {
-                    let tabs = workspace::unsaved_tabs(&ws, None);
-                    if !tabs.is_empty() {
-                        return Err(CoreError::UnsavedChanges { tabs });
+                let unsaved = workspace::unsaved_tabs(&ws, None);
+                if !force && !unsaved.is_empty() {
+                    return Err(CoreError::UnsavedChanges { tabs: unsaved });
+                }
+                if unsaved.iter().any(|tab| tab.path.is_none()) {
+                    let discarded = state.update(|ws| {
+                        let drafts: Vec<_> = workspace::unsaved_tabs(ws, None)
+                            .into_iter()
+                            .filter(|tab| tab.path.is_none())
+                            .collect();
+                        for draft in &drafts {
+                            workspace::close_tab(ws, draft.project, draft.tab, true)?;
+                        }
+                        Ok(drafts)
+                    })?;
+                    for draft in discarded {
+                        super::untitled::clear_recovery(draft.tab);
                     }
                 }
                 quit(&app)
@@ -927,7 +940,9 @@ pub fn intercept_close(app: &AppHandle, label: &WindowLabel) -> bool {
         && workspace::tab(&snapshot, *project, *tab).is_ok_and(|t| {
             matches!(
                 t.kind,
-                cide_ipc::TabKind::File { .. } | cide_ipc::TabKind::ClipboardDiff { .. }
+                cide_ipc::TabKind::File { .. }
+                    | cide_ipc::TabKind::ClipboardDiff { .. }
+                    | cide_ipc::TabKind::Untitled { .. }
             )
         })
     {

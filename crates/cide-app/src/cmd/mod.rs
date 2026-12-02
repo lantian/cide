@@ -21,6 +21,7 @@ pub mod session;
 /// The Agents panel's Sessions tab. (M134)
 pub mod sessions;
 pub mod settings;
+pub mod untitled;
 /// Self-update: the manual check, *Skip this version*, install, restart.
 pub mod update;
 pub mod window;

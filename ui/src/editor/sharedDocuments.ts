@@ -4,6 +4,7 @@ import { EditorView, keymap } from '@codemirror/view'
 import { events, file, sharedDocument, type FileStamp } from '@/ipc/client'
 import { notify } from '@/chrome/notices'
 import { SharedDocumentModel, changesBetween } from './sharedDocumentModel'
+import { untitledKey } from './untitled'
 
 const mirrored = Annotation.define<boolean>()
 interface Session {
@@ -24,7 +25,9 @@ let listening: Promise<unknown> | null = null
 function listen(): void {
   if (!listening) void events.onWorkspaceChanged(workspace => {
     const tabs = Object.values(workspace.projects).flatMap(p => p.tabs.flatMap(t =>
-      t.kind.kind === 'file' || t.kind.kind === 'clipboardDiff' ? [{ id: t.id, path: t.kind.path }] : []))
+      t.kind.kind === 'untitled' && Object.values(t.tree.panes).some(pane => pane.kind === 'editor')
+        ? [{ id: t.id, path: untitledKey(t.id) }]
+        : t.kind.kind === 'file' || t.kind.kind === 'clipboardDiff' ? [{ id: t.id, path: t.kind.path }] : []))
     const paths = new Set(tabs.map(t => t.path))
     for (const [path, session] of sessions) if (!paths.has(path)) {
       sessions.delete(path)
@@ -32,7 +35,10 @@ function listen(): void {
       if (renamed) {
         session.path = renamed.path
         sessions.set(renamed.path, session)
-        void flushDocument(renamed.path).catch(report)
+        if (path.startsWith('untitled:')) session.ready = sharedDocument.sync(renamed.path, null, null)
+          .then(snapshot => { if (snapshot) session.model.receive(snapshot) })
+          .catch(report)
+        else void flushDocument(renamed.path).catch(report)
       } else session.retired = true
     }
   }).catch(report)

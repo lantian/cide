@@ -995,6 +995,18 @@ pub(crate) fn close_project_here(
     // layout remembered before the refusal would describe a project that is still open.
     let sessions = record.as_ref().map(sessions_of).unwrap_or_default();
     if let Some(record) = record {
+        let drafts: Vec<_> = record
+            .tabs
+            .iter()
+            .filter_map(|tab| matches!(tab.kind, TabKind::Untitled { .. }).then_some(tab.id))
+            .collect();
+        if !drafts.is_empty() {
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                for tab in drafts {
+                    super::untitled::clear_recovery(tab);
+                }
+            }));
+        }
         remember_closed_layout(record);
     }
 
@@ -1292,7 +1304,13 @@ pub(crate) fn close_tab_checked(
     // Read *before* the close, because after it there is nothing left to read. `with` rather
     // than a second `update`, so the record describes the tab as it stood one instant before it
     // went — the tree included, with its pane ids and session bindings.
-    let record = state.with(|ws| closing_record(ws, project, tab));
+    let (record, untitled) = state.with(|ws| {
+        (
+            closing_record(ws, project, tab),
+            workspace::tab(ws, project, tab)
+                .is_ok_and(|tab| matches!(tab.kind, TabKind::Untitled { .. })),
+        )
+    });
     // Read in the same borrow, before the close, for the same reason. A tab cide opened by
     // itself is both: its children are ended *and* it is remembered, to be resumed on reopen.
     let ending = state.with(|ws| ephemeral_sessions(ws, project, tab));
@@ -1309,6 +1327,11 @@ pub(crate) fn close_tab_checked(
         workspace::close_tab(ws, project, tab, force)?;
         Ok(Mutated { rev: ws.rev })
     })?;
+    if untitled {
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            super::untitled::clear_recovery(tab)
+        }));
+    }
 
     // **After** the close has actually happened, on `record`'s rule exactly: `close_tab` refuses
     // a pinned console and an unsaved buffer, and a child killed before that refusal would be a

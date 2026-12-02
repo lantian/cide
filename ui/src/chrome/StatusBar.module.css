@@ -140,6 +140,19 @@
   display: none;
 }
 
+.language {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0 3px;
+  cursor: pointer;
+}
+
+.language:hover {
+  color: var(--text-hi);
+}
+
 /*
  * The open file's trail: `crates › cide-core › src › lib.rs`. In `.left`, after the branch,
  * since M34.

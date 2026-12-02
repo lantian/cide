@@ -1154,8 +1154,11 @@ export function createDispatcher(deps: DispatchDeps): (command: string, args: un
        * pass one.
        */
       case 'file.saveAll': {
-        const tabs = registeredBuffers()
-        if (tabs.length === 0) return unmet(command, 'no editor is open')
+        const tabs = registeredBuffers(true)
+        if (tabs.length === 0) {
+          if (registeredBuffers().length === 0) return unmet(command, 'no editor is open')
+          return
+        }
         void saveAll(tabs).then(({ failed }) => {
           if (failed.length > 0) void diag.log(`file.saveAll: ${failed.length} file(s) not saved`)
         })

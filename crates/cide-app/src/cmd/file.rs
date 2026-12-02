@@ -1329,6 +1329,15 @@ pub fn tab_set_dirty(
     dirty: bool,
 ) -> Result<Mutated> {
     state.update_cosmetic(|ws| {
+        if let TabKind::Untitled { dirty: current, .. } =
+            &mut workspace::tab_mut(ws, project, tab)?.kind
+        {
+            if *current != dirty {
+                *current = dirty;
+                workspace::bump(ws);
+            }
+            return Ok(Mutated { rev: ws.rev });
+        }
         let path = match &workspace::tab(ws, project, tab)?.kind {
             TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } => path.clone(),
             _ => {
@@ -1766,6 +1775,15 @@ pub fn sweep_backups(ws: &cide_ipc::Workspace) {
             .filter_map(|tab| match &tab.kind {
                 cide_ipc::TabKind::File { path, .. }
                 | cide_ipc::TabKind::ClipboardDiff { path, .. } => Some(path.display().to_string()),
+                cide_ipc::TabKind::Untitled { .. }
+                    if tab
+                        .tree
+                        .panes
+                        .values()
+                        .any(|pane| pane.kind == PaneKind::Editor) =>
+                {
+                    Some(cide_ipc::untitled_document_key(tab.id))
+                }
                 _ => None,
             })
             .collect()
@@ -1775,7 +1793,8 @@ pub fn sweep_backups(ws: &cide_ipc::Workspace) {
     wanted.extend(
         cide_core::persist::load_closed(&cide_core::persist::closed_path())
             .iter()
-            .flat_map(|closed| file_paths(&closed.project)),
+            .flat_map(|closed| file_paths(&closed.project))
+            .filter(|key| !key.starts_with("untitled:")),
     );
     let spawned = std::thread::Builder::new()
         .name("cide-buffers-sweep".into())

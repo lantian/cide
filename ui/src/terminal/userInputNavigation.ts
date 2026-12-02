@@ -1,32 +1,26 @@
 import type { TerminalHandle } from './xterm'
-import { inputLocations, visibleInputOrdinal, type InputLocation } from './userInputModel'
-import type { PromptEntry } from '@/panes/recapModel'
+import { visibleInputOrdinal, type InputLocation } from './userInputModel'
+import type { UserInputIndex } from './userInputIndex'
 
 export type RevealResult = 'shown' | 'missing' | 'unsupported' | 'cancelled'
 
 /** Viewport-owned navigation, independent of decorations. Native fullscreen history is
  * owned by the CLI; ask xterm to encode only the wheel reports that CLI has requested. */
-export function followUserInputs(handle: TerminalHandle, harness: 'claude' | 'codex',
-  initial: readonly PromptEntry[], onFollow: (ordinal: number | null) => void) {
+export function followUserInputs(handle: TerminalHandle, index: UserInputIndex, onFollow: (ordinal: number | null) => void) {
   const term = handle.term
   const element = term.element
-  let inputs = initial, locations: InputLocation[] = []
+  let locations: InputLocation[] = []
   let frame = 0, disposed = false, following = true, altScrolled = false, ownWheel = false, dirty = true
   let viewport = term.buffer.active.viewportY, base = term.buffer.active.baseY
   let context: number | undefined, direction = 0, revision = 0, jump = 0
 
   function read(): void {
-    const buffer = term.buffer.active
-    const lines = Array.from({ length: buffer.length }, (_, row) => {
-      const line = buffer.getLine(row)
-      return { text: line?.translateToString(true) ?? '', wrapped: line?.isWrapped ?? false }
-    })
-    locations = inputLocations(lines, inputs, harness, buffer.baseY + buffer.cursorY)
+    locations = index.read().locations
     dirty = false
   }
   function refresh(): void {
     frame = 0
-    if (disposed) return
+    if (disposed || !index.visible) return
     const buffer = term.buffer.active
     const oldLocations = locations
     const parsed = dirty
@@ -40,15 +34,15 @@ export function followUserInputs(handle: TerminalHandle, harness: 'claude' | 'co
     if (ordinal !== undefined) context = ordinal
     if (following && (buffer.type === 'normal' || altScrolled)) {
       if (buffer.type === 'normal' && buffer.viewportY === buffer.baseY) onFollow(null)
-      else if (ordinal !== undefined) onFollow(ordinal >= (inputs.at(-1)?.ordinal ?? 0) ? null : ordinal)
+      else if (ordinal !== undefined) onFollow(ordinal >= (index.latestOrdinal ?? 0) ? null : ordinal)
     }
     viewport = buffer.viewportY
     base = buffer.baseY
     if (buffer.type === 'normal' || parsed) direction = 0
   }
-  function schedule(): void { if (!frame && !disposed) frame = requestAnimationFrame(refresh) }
+  function schedule(): void { if (!frame && !disposed && index.visible) frame = requestAnimationFrame(refresh) }
   function interact(event: Event): void {
-    if (ownWheel) return
+    if (ownWheel || !index.visible) return
     jump++
     if (event instanceof WheelEvent) {
       if (event.ctrlKey || event.deltaY === 0) return
@@ -65,26 +59,31 @@ export function followUserInputs(handle: TerminalHandle, harness: 'claude' | 'co
       schedule()
     }
   }
-  const subscriptions = [
-    term.onWriteParsed(() => { revision++; dirty = true; schedule() }),
-    term.onResize(() => { dirty = true; schedule() }),
-    term.onScroll(() => {
-      const buffer = term.buffer.active
-      // Scrolling caused by incoming output moves base and viewport together. Public
-      // scrollToLine, the scrollbar and wheel input instead move the viewport alone.
-      if (buffer.viewportY !== viewport && buffer.viewportY - viewport !== buffer.baseY - base) following = true
-      schedule()
-    }),
-    term.buffer.onBufferChange(() => { locations = []; context = undefined; altScrolled = false; dirty = true; schedule() }),
-  ]
+  const stopIndex = index.subscribe(change => {
+    if (change === 'write') revision++
+    if (change === 'buffer') { locations = []; context = undefined; altScrolled = false }
+    if (change === 'visibility') {
+      jump++
+      viewport = term.buffer.active.viewportY
+      base = term.buffer.active.baseY
+    }
+    dirty = true
+    schedule()
+  })
+  const scroll = term.onScroll(() => {
+    if (!index.visible) return
+    const buffer = term.buffer.active
+    // Output moves base and viewport together. Scrollbar and wheel input move the viewport alone.
+    if (buffer.viewportY !== viewport && buffer.viewportY - viewport !== buffer.baseY - base) following = true
+    schedule()
+  })
   for (const name of ['wheel', 'keydown', 'mousedown']) element?.addEventListener(name, interact, true)
   read()
 
   return {
-    update(next: readonly PromptEntry[]): void { inputs = next; dirty = true; schedule() },
     pause(): void { following = false; jump++ },
     async reveal(ordinal: number): Promise<RevealResult> {
-      if (disposed) return 'cancelled'
+      if (disposed || !index.visible) return 'cancelled'
       const ticket = ++jump
       following = false
       // Flush a pending follow callback before starting the explicit jump.
@@ -117,7 +116,7 @@ export function followUserInputs(handle: TerminalHandle, harness: 'claude' | 'co
         const before = revision
         const grid = (): string => Array.from({ length: term.rows }, (_, row) => term.buffer.active.getLine(row)?.translateToString(true) ?? '').join('\n')
         const previous = grid()
-        const first = locations[0]?.ordinal ?? context ?? inputs.at(-1)?.ordinal ?? ordinal
+        const first = locations[0]?.ordinal ?? context ?? index.latestOrdinal ?? ordinal
         // With no visible anchor, context is the prompt above the grid. Revealing that
         // very input still requires scrolling upwards, rather than oscillating below it.
         const sign = ordinal <= first ? -1 : 1
@@ -152,7 +151,8 @@ export function followUserInputs(handle: TerminalHandle, harness: 'claude' | 'co
       disposed = true
       jump++
       if (frame) cancelAnimationFrame(frame)
-      for (const subscription of subscriptions) subscription.dispose()
+      stopIndex()
+      scroll.dispose()
       for (const name of ['wheel', 'keydown', 'mousedown']) element?.removeEventListener(name, interact, true)
     },
   }

@@ -96,6 +96,7 @@ import { blameExtension, setBlame } from './blame'
 import { CHANGE_BARS, setChangeBaseline } from './changeBars'
 import { composeGutter } from './composeGutter'
 import { onImagePaste } from './pasteImage'
+import { PASTE_SAMPLE_LIMIT } from './detectPastedLanguage'
 import { fsClipboard } from '@/ipc/client'
 import { isNoClipboardImage } from '@/sidebar/fsError'
 import { notifyFailure } from '@/chrome/notices'
@@ -125,6 +126,7 @@ export const HIGHLIGHT_LIMIT_BYTES = 1024 * 1024
 
 export interface EditorSurfaceProps {
   sharedFile?: boolean | undefined
+  untitled?: { languagePath: string; onPaste: (text: string) => void } | undefined
   comparison?: ClipboardComparison | undefined
   /** Absolute path, used for the status bar's trail and to pick the language. */
   path: string
@@ -546,6 +548,7 @@ function indentExtensions(source: string, indent: EditorSurfaceProps['indent']):
 
 export function EditorSurface({
   sharedFile = false,
+  untitled,
   comparison,
   path,
   // Defaulted from `path` in the pattern itself rather than in a `??` below, so the fallback is
@@ -592,6 +595,9 @@ export function EditorSurface({
   const recoveredRef = useRef(recovered)
   recoveredRef.current = recovered
   const viewRef = useRef<EditorView | null>(null)
+  const untitledRef = useRef(untitled)
+  untitledRef.current = untitled
+  const draftLanguageSlot = useRef<Compartment | null>(null)
   /** The live view's lint compartment, so the push effect can reconfigure it. */
   const lintSlotRef = useRef<Compartment | null>(null)
   /** The live view's completion compartment, so a settings change can reconfigure it. */
@@ -872,6 +878,9 @@ export function EditorSurface({
     dirtyRef.current = false
 
     const languageSlot = new Compartment()
+    draftLanguageSlot.current = untitledRef.current ? languageSlot : null
+    const saveLock = new Compartment()
+    let draftSave: Promise<void> | null = null
     /*
      * The lint gutter, reconfigurable without rebuilding the view.
      *
@@ -930,8 +939,12 @@ export function EditorSurface({
      */
     let readout: ReadoutSlot | null = null
     let caret: CaretSlot | null = null
-    const readoutFor = (state: EditorState): string =>
-      formatReadout({ language, ending: endings.ending, cursor: cursorLabel(state) })
+    const readoutFor = (state: EditorState): string => {
+      const cursor = cursorLabel(state)
+      return untitledRef.current
+        ? `UTF-8 · ${endings.ending} · ${cursor}`
+        : formatReadout({ language, ending: endings.ending, cursor })
+    }
 
     /**
      * Write the buffer and resolve once it has landed — or reject.
@@ -942,15 +955,30 @@ export function EditorSurface({
      * failed, because closing after a failed write is exactly the loss the confirmation
      * exists to prevent.
      */
-    const saveNow = async (view: EditorView, cause: SaveCause = 'manual'): Promise<void> => {
-      if (sharedFile) await flushDocument(path)
+    const write = async (view: EditorView, cause: SaveCause): Promise<void> => {
+      if (sharedFile) await flushDocument(identity)
       if (readOnly) return Promise.resolve()
       const saving = view.state.doc
       const text = restoreLineEndings(saving.toString(), endingRef.current)
       return Promise.resolve(saveCb.current?.(text, cause)).then(() => {
+        if (viewRef.current !== view) return
         baseline = saving
         setDirty(!view.state.doc.eq(saving))
       })
+    }
+
+    const saveNow = (view: EditorView, cause: SaveCause = 'manual'): Promise<void> => {
+      if (!untitledRef.current) return write(view, cause)
+      if (draftSave) return draftSave
+      view.dispatch({ effects: saveLock.reconfigure([
+        EditorState.readOnly.of(true),
+        EditorState.changeFilter.of(transaction => !transaction.docChanged),
+      ]) })
+      draftSave = write(view, cause).finally(() => {
+        draftSave = null
+        if (viewRef.current === view) view.dispatch({ effects: saveLock.reconfigure([]) })
+      })
+      return draftSave
     }
 
     const save = (view: EditorView): boolean => {
@@ -1086,6 +1114,7 @@ export function EditorSurface({
        */
       blameSlot.of(blameOnRef.current === true ? blameExt : []),
       sourceMarks.current.of([]),
+      saveLock.of([]),
       ...(embedded ? [EditorView.contentAttributes.of({ 'data-cide-embedded-editor': 'true', 'aria-label': 'Search result source', 'aria-readonly': 'true' })] : []),
       /*
        * Which polarity CodeMirror thinks it is drawing in — see the `polarity` declaration above
@@ -1282,6 +1311,18 @@ export function EditorSurface({
         indentWithTab,
       ]),
       EditorView.updateListener.of((update) => {
+        const pasted = untitledRef.current?.onPaste
+        if (pasted && update.docChanged) {
+          for (const transaction of update.transactions) {
+            if (!transaction.isUserEvent('input.paste')) continue
+            let sample = ''
+            transaction.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+              const remaining = PASTE_SAMPLE_LIMIT + 1 - sample.length
+              if (remaining > 0) sample += inserted.sliceString(0, Math.min(remaining, inserted.length))
+            })
+            if (sample) pasted(sample)
+          }
+        }
         if (update.selectionSet || update.docChanged) {
           // Typing is a claim on the slot, not only clicking into the pane: an editor that
           // mounts in a fresh split takes the readout when it appears, and without this the
@@ -1407,7 +1448,7 @@ export function EditorSurface({
          * dispatch, and a spec arriving with the grammar's dynamic `import()` would land a tick
          * after it.
          */
-        foldExtensions(foldSpecFor(path)),
+        ...(untitledRef.current ? [] : [foldExtensions(foldSpecFor(path))]),
       )
     }
     /*
@@ -1521,7 +1562,7 @@ export function EditorSurface({
     try {
       const comparison = comparisonRef.current
       if (comparison) {
-        const current = sharedFile ? documentFor(path)?.state.doc.toString() ?? source : source
+        const current = sharedFile ? documentFor(identity)?.state.doc.toString() ?? source : source
         const built = createClipboardDiff(host, path, current, shared, comparison, readOnly)
         view = built.view
         clipboardViewRef.current = built.clipboard
@@ -1581,7 +1622,7 @@ export function EditorSurface({
     if (!oversize && baselineRef.current !== null) {
       view.dispatch({ effects: setChangeBaseline.of(baselineRef.current) })
     }
-    const stopShared = sharedFile ? attachDocument(path, view, text => {
+    const stopShared = sharedFile ? attachDocument(identity, view, text => {
       baseline = EditorState.create({ doc: text }).doc
       setDirty(!view.state.doc.eq(baseline))
     }) : () => {}
@@ -1983,7 +2024,7 @@ export function EditorSurface({
 
     // Fire-and-forget, and guarded on the view still being the live one: a tab closed while
     // its grammar chunk is in flight would otherwise dispatch into a destroyed editor.
-    if (!oversize) {
+    if (!oversize && !untitledRef.current) {
       void loadLanguage(path).then((extension) => {
         if (extension === null || viewRef.current !== view) return
         view.dispatch({ effects: languageSlot.reconfigure(extension) })
@@ -1992,6 +2033,7 @@ export function EditorSurface({
 
     return () => {
       viewRef.current = null
+      draftLanguageSlot.current = null
       lintSlotRef.current = null
       indentSlotRef.current = null
       lintFingerprintRef.current = null
@@ -2030,6 +2072,22 @@ export function EditorSurface({
     // whose every addition has cost somebody their unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, reloadKey])
+
+  const draftLanguagePath = untitled?.languagePath
+  useEffect(() => {
+    const view = viewRef.current
+    const slot = draftLanguageSlot.current
+    if (view === null || slot === null || draftLanguagePath === undefined || oversizeRef.current) return
+    const folding = foldExtensions(foldSpecFor(draftLanguagePath))
+    view.dispatch({ effects: slot.reconfigure(folding) })
+    let current = true
+    void loadLanguage(draftLanguagePath).then((extension) => {
+      if (current && extension !== null && viewRef.current === view) {
+        view.dispatch({ effects: slot.reconfigure([extension, folding]) })
+      }
+    })
+    return () => { current = false }
+  }, [draftLanguagePath, path, reloadKey])
 
   /*
    * The trail against a root, or an outline, that arrived late.

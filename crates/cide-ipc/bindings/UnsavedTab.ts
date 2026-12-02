@@ -11,7 +11,7 @@ import type { TabId } from "./TabId";
  * shows, so the dialog and the strip name the same thing; `path` disambiguates the two
  * `mod.rs` the user has open.
  */
-export type UnsavedTab = { tab: TabId, project: ProjectId, projectName: string, path: string, 
+export type UnsavedTab = { tab: TabId, project: ProjectId, projectName: string, path: string | null, 
 /**
  * The tab strip's label — the file's basename.
  */

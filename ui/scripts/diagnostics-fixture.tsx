@@ -8,7 +8,11 @@ import { DiagnosticsStatus } from '@/chrome/DiagnosticsStatus'
 import { StatusBar } from '@/chrome/StatusBar'
 import { claimStatusReadout } from '@/editor/statusReadout'
 import { ActivityRail } from '@/chrome/ActivityRail'
-import { languageServers, toolWindow, searchSessions, clipboard, git, branch } from '@/ipc/client'
+import { languageServers, toolWindow, searchSessions, clipboard, git, branch, type UsagesAnswer } from '@/ipc/client'
+import { findUsages } from '@/editor/codeIntel'
+import { closeOverlay, useOverlays } from '@/overlays/store'
+import { UsagesPopup } from '@/overlays/UsagesPopup'
+import { useDiagnostics } from '@/sidebar/diagnosticsStore'
 import { useToolSelection, showProblems, selectTransientToolTab } from '@/toolwindow/selection'
 import { useProblemsState } from '@/toolwindow/problemsState'
 import { createDispatcher } from '@/keys/dispatch'
@@ -24,6 +28,10 @@ const w = window as any
 w.actions = []; w.opened = []; w.copied = ''; w.accounts = []
 Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { w.copied = text } } })
 const handlers = new Map<string, any>([['gitlab_request', () => ({ data: { revision: Date.now(), accounts: w.accounts, reviews: [], preferences: {} }, nextPage: null })]])
+handlers.set('diagnostics_usages', (args: unknown) => new Promise<UsagesAnswer>((resolve, reject) => {
+  w.usageRequest = { args, resolve, reject }
+}))
+handlers.set('diagnostics_usages_cancel', () => null)
 installFakeTauri('main', handlers, () => null)
 const project = (id: string) => ({ id, name: id, tabs: [], roots: [], toolWindow: { open: false, height: 360, history: [], active: null } })
 const bindings = [
@@ -75,6 +83,14 @@ w.open = (project = 'project') => showProblems(project)
 w.selection = useToolSelection
 w.selectTool = (id: string) => selectTransientToolTab('project', id)
 w.hide = () => toolWindow.setLayout('project', { open: false })
+w.searchUsages = () => findUsages('project', '/gomodcache/example.com/queue@v1.0.0/task.go', 38, 5, 'attemptsLeft')
+w.setUsageProgress = (detail: string) => useDiagnostics.setState({
+  project: 'project',
+  snapshot: {
+    kind: 'scanning', source: 'gopls',
+    sources: [{ id: 'gopls', label: 'gopls', status: { kind: 'scanning', detail }, items: 0 }],
+  },
+})
 function Fixture() {
   const [snapshot, setSnapshot] = React.useState<any>(initial)
   const [file, setFile] = React.useState<string | null>('/project/src/main.rs')
@@ -96,11 +112,13 @@ function Fixture() {
   }
   const configured = useGitLabConfigured()
   const open = useWorkspace(s => s.boot?.workspace.projects[active]?.toolWindow.open)
+  const usagesOpen = useOverlays(s => s.open === 'usages')
   return <div data-noise={noise} data-problems-focused={problemsFocused} style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--panel)', color: 'var(--text)' }}>
     <div style={{ display: 'flex', flex: 1, minHeight: 0 }}><ActivityRail active="files" gitLabConfigured={configured} onSelect={() => {}}/><div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       <div style={{ flex: 1, padding: 20, fontFamily: 'var(--font-mono)' }}>src/main.rs<input aria-label="Editor"/></div>
       {open && <ToolWindowHost project={active} problems={{ snapshot, file, onOpenLocation, onRefresh }}/>}</div></div>
     <StatusBar editorFocused={editorFocused} diagnosticsControl={<DiagnosticsStatus project={active} projectName={active} snapshot={snapshot} onOpenProblems={() => run('sidebar.problems', null)}/>} />
+    {usagesOpen && <UsagesPopup onDismiss={closeOverlay} onGoTo={onOpenLocation} />}
   </div>
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>); w.ready = true

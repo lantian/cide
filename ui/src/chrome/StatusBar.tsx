@@ -13,11 +13,18 @@ import { BranchSelector } from './BranchSelector'
 import { GitOpIndicator } from './GitOpIndicator'
 import { Icon } from '@/icons/Icon'
 import { HARNESS_LOADING, type HarnessReadout } from './harnessReadout'
+import { fileTypes, languageName } from '@/editor/languages'
+import { changeUntitledType, untitledLanguagePath } from '@/editor/untitled'
+import type { ProjectId, TabId } from '@/ipc/client'
+import type { UntitledFileType } from '@/ipc/generated'
+import { ScratchType } from '@/overlays/ScratchType'
+import { notifyFailure } from './notices'
 
 import styles from './StatusBar.module.css'
 
 export interface StatusBarProps {
   diagnosticsControl?: ReactNode
+  untitled?: { project: ProjectId; tab: TabId; fileType: UntitledFileType | null } | undefined
 
   /*
    * No `branch` prop. It was here, defaulted to `'—'`, and nothing ever passed one — so the
@@ -111,6 +118,7 @@ function isSelecting(): boolean {
 
 export function StatusBar({
   diagnosticsControl,
+  untitled,
   harnessReadout = HARNESS_LOADING,
   revealRoots,
   onRevealSegment,
@@ -322,6 +330,7 @@ export function StatusBar({
       </div>
 
       <div className={styles.right}>
+        {untitled && <UntitledLanguageControl key={untitled.tab} {...untitled} />}
         {/*
          * `Rust · UTF-8 · LF · Ln 7, Col 48`. Written from `editor/statusReadout.ts` and
          * therefore childless in JSX: giving React a child here would let the next render —
@@ -343,5 +352,37 @@ export function StatusBar({
         {/* The mock's `rust-analyzer` slot sits here and stays out until one is running. */}
       </div>
     </div>
+  )
+}
+
+function UntitledLanguageControl({ project, tab, fileType }: NonNullable<StatusBarProps['untitled']>) {
+  const [open, setOpen] = useState(false)
+  const label = languageName(untitledLanguagePath(fileType))
+  const options = open ? fileTypes() : []
+  const selected = fileType === null ? 0 : Math.max(0, options.findIndex(option =>
+    option.ext === fileType.name && !option.filename === fileType.extension))
+
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.language}
+        aria-label={`Change file type (${label})`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        {label}
+      </button>
+      {open && <ScratchType onDismiss={() => setOpen(false)} document={{
+        options,
+        selected,
+        onSelect: option => void changeUntitledType(project, tab, {
+          name: option.ext,
+          extension: !option.filename,
+          manual: true,
+        }).catch(error => notifyFailure(error, { project })),
+      }} />}
+    </>
   )
 }

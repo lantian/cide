@@ -14,7 +14,12 @@ const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://ci
 for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node']) globalThis[key] = dom.window[key]
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const queries = []
-globalThis.__harnessQueries = queries
+window.__TAURI_INTERNALS__ = {
+  invoke(command, { project } = {}) {
+    assert.equal(command, 'harness_cli_version')
+    return new Promise((resolve, reject) => queries.push({ project, resolve, reject }))
+  },
+}
 const { createRoot } = await import('react-dom/client')
 const root = createRoot(document.getElementById('root'))
 try {
@@ -25,12 +30,17 @@ try {
       name: 'harness-status-fixture', enforce: 'pre',
       resolveId(source, importer) {
         if (source.endsWith('harness-status-check')) return '\0harness-status-check'
-        if (source.endsWith('/ipc/client')) return '\0harness-ipc'
-        if (importer?.endsWith('/chrome/StatusBar.tsx') && /^\.\/(BranchSelector|GitOpIndicator)$/.test(source)) return '\0harness-children'
+        if (!importer?.endsWith('/chrome/StatusBar.tsx')) return
+        if (/^\.\/(BranchSelector|GitOpIndicator)$/.test(source) ||
+            source === '@/overlays/ScratchType' ||
+            source === join(ui, 'src/overlays/ScratchType')) return '\0harness-children'
       },
       load(id) {
-        if (id === '\0harness-ipc') return `export const settings = { harnessVersion: (project) => new Promise((resolve, reject) => globalThis.__harnessQueries.push({ project, resolve, reject })) }`
-        if (id === '\0harness-children') return 'export const BranchSelector = () => null; export const GitOpIndicator = () => null'
+        if (id === '\0harness-children') return `
+          export const BranchSelector = () => null
+          export const GitOpIndicator = () => null
+          export const ScratchType = () => null
+        `
         if (id === '\0harness-status-check') return `
           import React from 'react'
           import { StatusBar } from '@/chrome/StatusBar'
@@ -130,7 +140,7 @@ try {
   console.log('harness status: ok (versions, live figures, focus, settings, inheritance, projects, stale replies and failures)')
 } finally {
   await act(async () => root.unmount())
+  delete window.__TAURI_INTERNALS__
   dom.window.close()
-  delete globalThis.__harnessQueries
   rmSync(out, { recursive: true, force: true })
 }

@@ -1,161 +1,186 @@
 import type { IDecoration, IMarker } from '@xterm/xterm'
-import type { TerminalHandle } from './xterm'
 import { concreteColor } from './xterm'
-import { inputBlocks, type SubmittedInput } from './userInputModel'
+import type { UserInputIndex } from './userInputIndex'
+import type { InputBlock } from './userInputModel'
 import { useTerminalFind } from './findStore'
 import styles from './userInputHighlight.module.css'
 
-interface RowPaint { marker: IMarker; decorations: IDecoration[]; signature: string }
+interface RowPaint { marker: IMarker; decoration?: IDecoration | undefined }
 interface RailPaint { first: IMarker; last: IMarker; start: number; end: number; element: HTMLElement }
 
-/** Keep decorations attached to their buffer markers. Scrolling only positions the rails
- * and DOM row grounds; unrelated writes keep the same decorations. Search owns the cell fill
- * while its bar is open. Foreground colours remain the CLI's ANSI colours; only the row
- * background and rail identify user input. PTY/clipboard text and selection stay intact. */
-export function highlightUserInputs(handle: TerminalHandle, paneId: string,
-  harness: 'claude' | 'codex', initial: readonly SubmittedInput[]) {
-  const term = handle.term
-  let inputs = initial
-  let disposed = false
+/** Markers carry cell decorations through native scrolling. The DOM renderer also needs
+ * a ground behind trailing blank cells, and both renderers use our left-hand rail. */
+export function highlightUserInputs(index: UserInputIndex, paneId: string) {
+  const { term } = index
   let frame: number | null = null
   let rows: RowPaint[] = []
   let blocks: RailPaint[] = []
+  let mutableMarkers: [line: number, marker: IMarker][] = []
   let rails: HTMLElement | null = null
+  let visibleRails = new Set<RailPaint>()
   let grounds = new Set<HTMLElement>()
-  let searching = false
+  let fill = '', colorToken: string | undefined, readColor = true
+  let painted: readonly InputBlock[] | undefined
+  let paintedFill: string | undefined, cols = 0, searching = false, lostMarker = false
 
-  const removeRow = (row: RowPaint): void => { row.decorations.forEach((d) => d.dispose()); row.marker.dispose() }
+  const removeRow = (row: RowPaint): void => { row.decoration?.dispose(); row.marker.dispose() }
   const clear = (): void => {
     rows.forEach(removeRow)
     rows = []
     blocks = []
+    mutableMarkers = []
+    painted = undefined
     rails?.remove()
     rails = null
-    grounds.forEach((row) => row.style.removeProperty('background-color'))
+    visibleRails.clear()
+    grounds.forEach(row => row.style.removeProperty('background-color'))
     grounds.clear()
   }
   const position = (): void => {
-    if (disposed) return
-    const buffer = term.buffer.active
-    const screen = term.element?.querySelector<HTMLElement>('.xterm-screen')
-    if (!screen) return
-    const height = screen.clientHeight / term.rows
-    for (const block of blocks) {
-      if (!block.first.isDisposed) block.start = block.first.line
-      if (!block.last.isDisposed) block.end = block.last.line
-      block.element.style.top = `${(block.start - buffer.viewportY) * height}px`
-      block.element.style.height = `${(block.end - block.start + 1) * height}px`
+    const screen = rails?.parentElement
+    if (!index.visible || !screen) return
+    const top = term.buffer.active.viewportY
+    const bottom = top + term.rows
+    // Matches are in buffer order. Only rails entering/leaving the viewport need DOM
+    // writes. ED can retire a marker mid-redraw, so retain its last position until paint.
+    let lo = 0, hi = blocks.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2), block = blocks[mid]!
+      if ((block.last.isDisposed ? block.end : block.last.line) < top) lo = mid + 1
+      else hi = mid
     }
-    // DOM xterm omits trailing blank cells before consulting cell decorations. Its row
-    // elements are reused on scroll, so assign grounds after rendering and clear only rows
-    // that no longer show a user message. WebGL paints blank cells with decorations itself.
+    const first = blocks[lo]
+    if ((!first || (first.first.isDisposed ? first.start : first.first.line) >= bottom)
+      && !visibleRails.size && !grounds.size) return
+    const height = screen.clientHeight / term.rows
     const domRows = screen.querySelector('.xterm-rows')?.children
-    const next = new Set<HTMLElement>()
-    if (!searching && domRows) {
-      for (const row of rows) {
-        if (row.marker.isDisposed) continue
-        const element = domRows[row.marker.line - buffer.viewportY]
-        if (element instanceof HTMLElement) next.add(element)
+    const nextRails = new Set<RailPaint>(), nextGrounds = new Set<HTMLElement>()
+    for (let i = lo; i < blocks.length; i++) {
+      const block = blocks[i]!
+      const start = block.first.isDisposed ? block.start : block.first.line
+      const end = block.last.isDisposed ? block.end : block.last.line
+      if (start >= bottom) break
+      nextRails.add(block)
+      const railTop = `${(start - top) * height}px`
+      const railHeight = `${(end - start + 1) * height}px`
+      if (block.element.style.top !== railTop) block.element.style.top = railTop
+      if (block.element.style.height !== railHeight) block.element.style.height = railHeight
+      if (block.element.hidden) block.element.hidden = false
+      if (!searching && domRows) {
+        for (let line = Math.max(top, start); line <= Math.min(bottom - 1, end); line++) {
+          const element = domRows[line - top]
+          if (element instanceof HTMLElement) nextGrounds.add(element)
+        }
       }
     }
-    for (const row of grounds) if (!next.has(row)) row.style.removeProperty('background-color')
-    for (const row of next) if (!grounds.has(row)) row.style.backgroundColor = 'var(--user-input-bg)'
-    grounds = next
+    for (const block of visibleRails) if (!nextRails.has(block)) block.element.hidden = true
+    for (const row of grounds) if (!nextGrounds.has(row)) row.style.removeProperty('background-color')
+    for (const row of nextGrounds) if (!grounds.has(row)) row.style.backgroundColor = 'var(--user-input-bg)'
+    visibleRails = nextRails
+    grounds = nextGrounds
   }
   const paint = (): void => {
     if (frame !== null) { cancelAnimationFrame(frame); frame = null }
-    if (disposed) return
-    const buffer = term.buffer.active
-    const lines = Array.from({ length: buffer.length }, (_, index) => {
-      const line = buffer.getLine(index)
-      return { text: line?.translateToString(false) ?? '', wrapped: line?.isWrapped ?? false }
-    })
-    const cursorRow = buffer.baseY + buffer.cursorY
-    const style = getComputedStyle(document.documentElement)
-    const fill = concreteColor(style.getPropertyValue('--user-input-bg').trim())
-    searching = useTerminalFind.getState().open[paneId] !== undefined
+    if (!index.visible) return
+    const matches = index.read().blocks
+    const findOpen = useTerminalFind.getState().open[paneId] !== undefined
+    if (readColor) {
+      const token = getComputedStyle(document.documentElement).getPropertyValue('--user-input-bg').trim()
+      if (token !== colorToken) { fill = concreteColor(token); colorToken = token }
+      readColor = false
+    }
+    const restyle = paintedFill !== fill || cols !== term.cols || searching !== findOpen
     const screen = term.element?.querySelector<HTMLElement>('.xterm-screen')
-    // Both xterm cell renderers support decorations on the alt buffer, but its decoration
-    // DOM hides there. Keep our non-interactive rail layer attached across ordinary paints.
-    if (screen && rails?.parentElement !== screen) {
+    if (!screen) return
+    if (rails?.parentElement !== screen) {
       rails?.remove()
       rails = document.createElement('div')
       rails.className = styles.rails ?? ''
       rails.dataset.userInputRails = 'true'
       rails.setAttribute('aria-hidden', 'true')
       screen.appendChild(rails)
-    }
-    const previous = new Map(rows.filter((row) => !row.marker.isDisposed).map((row) => [row.marker.line, row]))
-    // ED can dispose xterm markers even when the next TUI grid has the same prompt. Keep
-    // rails by their last row position so recreating those markers does not remove the rail.
-    const previousBlocks = new Map(blocks.map((block) => [block.first.isDisposed ? block.start : block.first.line, block]))
-    const nextRows: RowPaint[] = []
+      for (const block of blocks) rails.appendChild(block.element)
+    } else if (painted === matches && !restyle && !lostMarker
+      && mutableMarkers.every(([line, marker]) => marker.line === line)) return
+
+    // IL/DL can move a live marker and then redraw identical text at its former row.
+    // Only markers from the mutable screen need a position check on the next write.
+    mutableMarkers = []
+
+    const buffer = term.buffer.active
+    const cursor = buffer.baseY + buffer.cursorY
+    const previous = new Map(rows.filter(row => !row.marker.isDisposed).map(row => [row.marker.line, row]))
+    const previousBlocks = new Map(blocks.map(block => [painted === matches || block.first.isDisposed ? block.start : block.first.line, block]))
+    const nextRows = new Map<number, RowPaint>()
     const nextBlocks: RailPaint[] = []
-    for (const block of inputBlocks(lines, inputs, harness, cursorRow)) {
-      const blockRows: RowPaint[] = []
+    for (const block of matches) {
       for (let line = block.start; line <= block.end; line++) {
-        // Enabled highlighting owns the prompt's background, including a CLI's own fill.
-        // Disposing its decorations restores the untouched native SGR background. Search
-        // temporarily owns the fill while open; foregrounds always remain the CLI's.
-        const runs = searching ? [] : [{ x: 0, width: term.cols }]
-        const signature = JSON.stringify([term.cols, searching, fill])
+        if (nextRows.has(line)) continue
         let row = previous.get(line)
-        if (row && row.signature !== signature) { removeRow(row); row = undefined }
         if (!row) {
-          const marker = term.registerMarker(line - cursorRow)
+          const marker = term.registerMarker(line - cursor)
           if (!marker) continue
-          const decorations: IDecoration[] = []
-          for (const run of runs) {
-            const decoration = term.registerDecoration({ marker, ...run, layer: 'bottom', backgroundColor: fill })
-            if (decoration) decorations.push(decoration)
-          }
-          row = { marker, decorations, signature }
+          marker.onDispose(() => { lostMarker = true })
+          row = { marker }
+        } else if (restyle) {
+          row.decoration?.dispose()
+          row.decoration = undefined
+        }
+        if (!findOpen && !row.decoration) {
+          row.decoration = term.registerDecoration({ marker: row.marker, x: 0, width: term.cols, layer: 'bottom', backgroundColor: fill })
         }
         previous.delete(line)
-        nextRows.push(row)
-        blockRows.push(row)
+        nextRows.set(line, row)
+        if (line >= buffer.baseY) mutableMarkers.push([line, row.marker])
       }
-      const first = blockRows[0]?.marker, last = blockRows.at(-1)?.marker
-      if (!rails || !first || !last) continue
+      const first = nextRows.get(block.start)?.marker, last = nextRows.get(block.end)?.marker
+      if (!first || !last) continue
       let rail = previousBlocks.get(block.start)
       if (rail) {
         previousBlocks.delete(block.start)
         rail.first = first; rail.last = last; rail.start = block.start; rail.end = block.end
-      }
-      else {
+      } else {
         const element = document.createElement('div')
         element.className = styles.rail ?? ''
+        element.hidden = true
         rails.appendChild(element)
         rail = { first, last, start: block.start, end: block.end, element }
       }
       nextBlocks.push(rail)
     }
     previous.forEach(removeRow)
-    previousBlocks.forEach((block) => block.element.remove())
-    rows = nextRows
+    previousBlocks.forEach(block => block.element.remove())
+    rows = [...nextRows.values()]
     blocks = nextBlocks
+    painted = matches
+    paintedFill = fill
+    cols = term.cols
+    searching = findOpen
+    lostMarker = false
     position()
   }
   const schedule = (): void => {
-    if (!disposed && frame === null) frame = requestAnimationFrame(paint)
+    if (index.visible && frame === null) frame = requestAnimationFrame(paint)
   }
-  // Parsed writes reconcile before xterm's next paint, including a TUI wheel redraw. A
-  // native scroll never clears or re-registers cell decorations. Rendering only positions
-  // our DOM overlays, so decoration-triggered renders cannot create a feedback loop.
-  const subs = [term.onWriteParsed(paint), term.onResize(paint), term.onScroll(position),
-    term.onRender(position), term.buffer.onBufferChange(() => { clear(); paint() })]
-  const theme = new MutationObserver(schedule)
+  // Reconcile parsed writes before xterm renders. Render/scroll only position overlays.
+  const stopIndex = index.subscribe(change => {
+    if (change === 'buffer') clear()
+    if (change === 'visibility') painted = undefined
+    if (change === 'inputs' || change === 'visibility') schedule()
+    else paint()
+  })
+  const subs = [term.onScroll(position), term.onRender(position)]
+  const theme = new MutationObserver(() => { readColor = true; schedule() })
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-accent', 'style'] })
   const stopFind = useTerminalFind.subscribe((state, previous) => {
     if (state.open[paneId] !== previous.open[paneId]) schedule()
   })
   schedule()
   return {
-    update(next: readonly SubmittedInput[]): void { inputs = next; schedule() },
     dispose(): void {
-      disposed = true
       if (frame !== null) cancelAnimationFrame(frame)
-      subs.forEach((sub) => sub.dispose())
+      stopIndex()
+      subs.forEach(sub => sub.dispose())
       theme.disconnect()
       stopFind()
       clear()
