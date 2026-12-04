@@ -2885,6 +2885,7 @@ const TabPane = memo(function TabPane({
    */
   const plan = clusterPlan(paneCount, pinnedTab)
   const tabScoped = plan.close === 'tab'
+  const onScreen = active && (tabMaximized === null || tabMaximized === pane.id)
   return (
     <PaneFrame
       pane={pane}
@@ -2992,7 +2993,7 @@ const TabPane = memo(function TabPane({
         <GitDiffPane
           project={project}
           spec={tabKind.spec}
-          visible={active}
+          visible={onScreen}
         />
       ) : (
       <PaneBody
@@ -3029,19 +3030,7 @@ const TabPane = memo(function TabPane({
         onSessionBound={(session, choice) =>
           bindSession(project, tab, pane.id, session, choice)
         }
-        /*
-         * Which tab is in front, which `TabContent` computes and has offered
-         * through this callback's second argument since M4 — and which this
-         * call site wrote `(tab) =>` and discarded.
-         *
-         * The editor status readout and terminal prompt matcher use it because
-         * the hiding here is pure CSS. A background tab's panes are mounted,
-         * laid out at full size and painting, so nothing below can tell them
-         * from the visible one. Without it the status bar's file readout was
-         * claimed by whichever restored tab's `file_read` resolved last, and a
-         * Ctrl+Tab moved nothing. See `editor/statusReadout.ts`.
-         */
-        onScreen={active}
+        onScreen={onScreen}
       />
       )}
     </PaneFrame>

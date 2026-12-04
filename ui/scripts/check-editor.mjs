@@ -3001,7 +3001,9 @@ try {
 
     // --- and the flag that says which tab is in front reaches the editor ---------------------
     ok(
-      /renderTree=\{\(tab, active\) =>/.test(appSrc) && /onScreen=\{active\}/.test(appSrc),
+      /renderTree=\{\(tab, active\) =>/.test(appSrc)
+        && /const onScreen = active && \(tabMaximized === null \|\| tabMaximized === pane\.id\)/.test(appSrc)
+        && /onScreen=\{onScreen\}/.test(appSrc),
       '`TabContent` has computed and offered "is this tab in front" since M4; `App.tsx` wrote '
         + '`renderTree={(tab) =>` and discarded it. Without the flag a background tab is '
         + 'indistinguishable from the visible one — hidden tabs are `visibility: hidden`, never '

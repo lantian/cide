@@ -14,3 +14,9 @@
   min-width: 0;
   min-height: 0;
 }
+
+/* xterm pauses row rendering when its screen leaves the viewport. The slot
+   clips this translation and keeps the same measurable size for PTY resizes. */
+.terminal [data-pane-id][inert] {
+  transform: translateX(calc(100% + 1px));
+}

@@ -1046,7 +1046,12 @@ export function TerminalPane({
     <div className={terminalStyles.column}>
       {userInputs.show && <UserInputRecap feature={userInputs} />}
       <div className={terminalStyles.terminal}>
-        <PaneSlot paneId={paneId} className={className} onResize={() => void syncSize(paneId)} />
+        <PaneSlot
+          paneId={paneId}
+          onScreen={onScreen}
+          className={className}
+          onResize={() => void syncSize(paneId)}
+        />
         {/*
           * Both bottom bars, in one absolutely-positioned stack that is a *sibling* of the slot.
           *

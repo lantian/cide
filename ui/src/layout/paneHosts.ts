@@ -486,14 +486,15 @@ export function openTerminal(paneId: string, kind: TerminalPaneKind): TerminalHa
    */
   host.cleanup.push(attachTaskLinks(handle, { paneId }))
 
-  promoteWebgl(handle)
+  if (!host.el.inert) promoteWebgl(handle)
   return handle
 }
 
-/** Move a host into a live slot. */
-export function mountHost(paneId: string, slot: HTMLElement): void {
+/** Keep the host in its slot across visibility changes so its PTY and buffer stay live. */
+export function mountHost(paneId: string, slot: HTMLElement, onScreen = true): void {
   const host = getHost(paneId)
-  const redocked = host.released
+  const wasHidden = host.el.inert
+  host.el.inert = !onScreen
   host.mounted = true
   host.released = false
   host.lastUsed = now()
@@ -509,23 +510,20 @@ export function mountHost(paneId: string, slot: HTMLElement): void {
    * non-intersecting element pauses `RenderService`. The buffer keeps taking writes while
    * paused — xterm's write pipeline is macrotask-driven and does not pause with the renderer
    * — and since the sink moved onto the host (`PaneHost.sinkClose`, `panes/sessionSink.ts`)
-   * a parked pane keeps *receiving* too: parking is reached by a split, a **project switch**
-   * and a re-dock — not by a tab switch, which only flips `visibility` — and a project
-   * switch used to detach the sink with the mount, so the buffer this refresh repainted was
-   * itself stale by the whole away period and the snapshot that could have repaired it was
-   * refused by the hydration gate. The terminal's state is correct throughout now; what
-   * stops while parked is only the painting, and this is where it resumes.
+   * a parked pane keeps receiving output across splits and project switches. A host in
+   * a hidden slot also keeps its buffer current while xterm pauses its renderer.
    *
    * In a `requestAnimationFrame` so the element has been laid out and the observer has had a
    * chance to report it intersecting again. Safe in either order: `refreshRows` while still
-   * paused sets xterm's own `_needsFullRefresh`, which the intersection callback then spends,
-   * so this arms the repaint rather than racing it. Guarded on `moved` so an ordinary re-render
-   * — `PaneSlot`'s effect runs whenever `paneId` changes identity — does not queue a full
-   * repaint of every pane on screen for nothing.
+   * paused sets xterm's own `_needsFullRefresh`, which the intersection callback then spends.
+   * Revealing the pane shows its final frame even if its child has finished.
    */
-  if (moved) {
+  if (onScreen && (moved || wasHidden)) {
+    if (host.opened && host.terminal) promoteWebgl(host.terminal)
     requestAnimationFrame(() => {
-      const term = hosts.get(paneId)?.terminal?.term
+      const current = hosts.get(paneId)
+      if (!current?.mounted || current.el.inert) return
+      const term = current.terminal?.term
       if (term !== undefined) term.refresh(0, term.rows - 1)
     })
     /*
@@ -538,13 +536,6 @@ export function mountHost(paneId: string, slot: HTMLElement): void {
      */
     if (host.opened && owesFrame(host)) armStallCheck(host)
   }
-
-  // `releaseHost` handed this pane's WebGL context back while it was out of the tree, and
-  // `openTerminal` grants one only on the first open ever — so without this a re-docked pane
-  // stays on the DOM renderer for the rest of the session while panes nobody is looking at
-  // keep theirs. After the append, not before: the addon builds its context against a
-  // rendered element, and a line ago this one was detached in parking.
-  if (redocked && host.terminal) promoteWebgl(host.terminal)
 }
 
 /* ----------------------------------------------------------------------------------------
@@ -626,7 +617,7 @@ export function noteResized(paneId: string): void {
  * the timer already armed and rides on it.
  */
 function armStallCheck(host: PaneHost): void {
-  if (host.stallTimer !== undefined) return
+  if (host.stallTimer !== undefined || !host.mounted || host.el.inert) return
   host.stallTimer = setTimeout(() => {
     host.stallTimer = undefined
     checkStall(host)
@@ -689,7 +680,7 @@ function owesFrame(host: PaneHost): boolean {
 
 function checkStall(host: PaneHost): void {
   const term = host.terminal?.term
-  if (!term || !host.opened) return
+  if (!term || !host.opened || !host.mounted || host.el.inert) return
   const buffer = term.buffer.active
   const input = stallInput(host, buffer.viewportY === buffer.baseY)
   const debt = frameDebt(host)
@@ -705,7 +696,7 @@ function checkStall(host: PaneHost): void {
      * not buy a per-STALL_MS heartbeat (and `stallInput`'s forced layout) for as long as
      * it sits in that state.
      */
-    if (host.mounted && debt !== undefined && input.now - debt.first < STALL_MS) {
+    if (debt !== undefined && input.now - debt.first < STALL_MS) {
       armStallCheck(host)
     }
     return
@@ -715,7 +706,6 @@ function checkStall(host: PaneHost): void {
     // these bytes, so a genuinely dead renderer gets its one deferred repair per burst and
     // then goes quiet, instead of nudging and logging every cooldown for ever.
     if (
-      host.mounted &&
       debt !== undefined &&
       (host.lastRepairAt === undefined || host.lastRepairAt < debt.last)
     ) {
@@ -804,7 +794,7 @@ if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return
     for (const host of hosts.values()) {
-      if (!host.mounted || !host.opened) continue
+      if (!host.mounted || !host.opened || host.el.inert) continue
       host.lastRepairAt = now()
       repaintHost(host)
     }

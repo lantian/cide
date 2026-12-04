@@ -261,6 +261,10 @@ fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
          * those bodies to disk.
          */
         .level_for("bollard", log::LevelFilter::Info)
+        // A connected Codex console polls both sides of its WebSocket. TRACE logs
+        // each poll and frame, including the payload, on the forwarding thread.
+        .level_for("tokio_tungstenite", log::LevelFilter::Info)
+        .level_for("tungstenite", log::LevelFilter::Info)
         // Two megabytes, three files. A session's worth of diagnostics is a few hundred
         // kilobytes; the old 40 KB could not hold one project's start-up. `KeepSome` rather
         // than `KeepAll` because a log directory that grows for ever is the other way to

@@ -116,6 +116,7 @@ export async function runPaneAudit(
   const reportedOpens = new Set<string>()
   const reportedOrphan = new Set<string>()
   const reportedParked = new Set<string>()
+  const reportedVisibility = new Set<string>()
   const reportedEvicted = new Set<string>()
   let reportedOverCap = false
   let reportedLeak = false
@@ -167,6 +168,8 @@ export async function runPaneAudit(
       destroyedWhileMounted = faults
     }
 
+    const tree = driver.tree()
+    const visible = new Set(tree.maximized === null ? tree.panes : [tree.maximized])
     const mounted = new Map<string, boolean>()
     for (const host of liveHosts()) {
       mounted.set(host.paneId, host.mounted)
@@ -187,9 +190,20 @@ export async function runPaneAudit(
         reportedOrphan.add(host.paneId)
         fail(cycle, `pane ${short(host.paneId)} host element was removed from the DOM, at ${step}`)
       }
-    }
 
-    const tree = driver.tree()
+      // xterm pauses on geometric non-intersection. CSS visibility alone leaves
+      // a background worker repainting every row it receives.
+      if (host.mounted && host.el.parentElement && !reportedVisibility.has(host.paneId)) {
+        const slot = host.el.parentElement.getBoundingClientRect()
+        const box = host.el.getBoundingClientRect()
+        const intersects = box.left <= slot.right && box.right >= slot.left
+          && box.top <= slot.bottom && box.bottom >= slot.top
+        if (box.width <= 0 || box.height <= 0 || intersects !== visible.has(host.paneId)) {
+          reportedVisibility.add(host.paneId)
+          fail(cycle, `pane ${short(host.paneId)} has incorrect render geometry after ${step}`)
+        }
+      }
+    }
 
     // The eviction allowance above is what stops a legitimate rehydration reading as a bug,
     // and it is also the one place a real terminal loss could hide: a pane whose visible

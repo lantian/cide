@@ -42,13 +42,8 @@ export interface TabContentProps<T extends TabLike = TabLike> {
   /**
    * May return nothing: a settings or diff tab has no pane tree to draw.
    *
-   * `active` is passed because the hiding here is pure CSS and therefore invisible to
-   * everything below: a hidden tab's panes are mounted, laid out at full size and still
-   * painting. Anything that has to distinguish the tab in front from the ones behind it —
-   * the WebGL pool, which grants contexts to a fixed number of terminals and has no other
-   * way to learn that four of them are off screen; restoring keyboard focus, which the
-   * browser drops when a focused element goes `visibility: hidden` — needs this flag,
-   * because the DOM alone will not tell it. Ignoring the argument is fine.
+   * Hidden tabs keep their layout. Panes use this flag to pause terminal painting,
+   * restore keyboard focus and give the visible editor the status readout.
    */
   renderTree: (tab: T, active: boolean) => ReactNode
 }

@@ -599,6 +599,7 @@ async fn forward_connection(
     let mut answered_questions = std::collections::HashSet::new();
     let mut question_interrupts = std::collections::HashSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let outcome: Result<(), String> = async {
         loop {
             tokio::select! {
@@ -838,7 +839,7 @@ async fn forward_connection(
                     pending.insert(id, Pending { deadline: Instant::now() + ACK_TIMEOUT, reply: submission.reply });
                     write_frame(&mut server, Message::Text(frame.to_string().into())).await?;
                 }
-                _ = tick.tick() => {
+                _ = tick.tick(), if !questions.is_empty() || !pending.is_empty() => {
                     questions.retain(|_, (_, question)| question.active());
                     for (id, question) in questions.values() {
                         if selected.lock().connection != Some(connection) { break; }

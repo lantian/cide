@@ -11,12 +11,13 @@ import { cancelResizeSettle, whenResizeSettles } from './resizeGesture'
 
 export interface PaneSlotProps {
   paneId: string
+  onScreen?: boolean | undefined
   /** Called after mount and on every resize, with the slot's live pixel size. */
   onResize?: ((width: number, height: number) => void) | undefined
   className?: string | undefined
 }
 
-export function PaneSlot({ paneId, onResize, className }: PaneSlotProps) {
+export function PaneSlot({ paneId, onScreen = true, onResize, className }: PaneSlotProps) {
   const ref = useRef<HTMLDivElement>(null)
   // Kept in a ref so changing the callback does not tear down and re-observe.
   const onResizeRef = useRef(onResize)
@@ -28,10 +29,12 @@ export function PaneSlot({ paneId, onResize, className }: PaneSlotProps) {
   const lastBox = useRef({ width: 0, height: 0 })
 
   useLayoutEffect(() => {
+    if (ref.current) mountHost(paneId, ref.current, onScreen)
+  }, [paneId, onScreen])
+
+  useLayoutEffect(() => {
     const slot = ref.current
     if (!slot) return
-
-    mountHost(paneId, slot)
 
     const ro = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect
@@ -91,7 +94,7 @@ export function PaneSlot({ paneId, onResize, className }: PaneSlotProps) {
     <div
       ref={ref}
       className={className}
-      style={{ position: 'relative', width: '100%', height: '100%', minWidth: 0, minHeight: 0 }}
+      style={{ position: 'relative', overflow: 'clip', width: '100%', height: '100%', minWidth: 0, minHeight: 0 }}
     />
   )
 }
