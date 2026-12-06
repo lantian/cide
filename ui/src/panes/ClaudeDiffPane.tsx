@@ -21,6 +21,7 @@ import type { DiffAnswer } from '@/ipc/client'
 
 export interface ClaudeDiffPaneProps {
   project: string
+  visible?: boolean | undefined
   requestId: string
   oldPath: string
   newPath: string
@@ -31,7 +32,7 @@ type Load =
   | { state: 'ready'; original: string; proposed: string }
   | { state: 'gone'; reason: string }
 
-export function ClaudeDiffPane({ project, requestId, oldPath, newPath }: ClaudeDiffPaneProps) {
+export function ClaudeDiffPane({ project, visible, requestId, oldPath, newPath }: ClaudeDiffPaneProps) {
   const [load, setLoad] = useState<Load>({ state: 'loading' })
 
   useEffect(() => {
@@ -76,7 +77,7 @@ export function ClaudeDiffPane({ project, requestId, oldPath, newPath }: ClaudeD
   }
 
   return (
-    <DiffPane
+    <DiffPane project={project} visible={visible}
       requestId={requestId}
       oldPath={oldPath}
       newPath={newPath}

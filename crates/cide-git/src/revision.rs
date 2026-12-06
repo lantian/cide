@@ -112,16 +112,18 @@ fn read_diff(
     let (new_side, old_side) = resolve_sides(&repo, new, old)?;
     let diff = build_diff(&repo, &new_side, &old_side, false)?;
 
-    let Some(index) = locate(&diff, path) else {
-        return Err(GitError::NoSuchChange {
-            path: path.to_string(),
-        });
-    };
-    let Some(raw) = diff::raw_file_at(&diff, index)? else {
-        return Err(GitError::NoSuchChange {
-            path: path.to_string(),
-        });
-    };
+    let raw = locate(&diff, path)
+        .map(|index| diff::raw_file_at(&diff, index))
+        .transpose()?
+        .flatten()
+        .or_else(|| {
+            if !with_images || !matches!(new_side, Side::Workdir) {
+                return None;
+            }
+            let entry = old_side.tree()?.get_path(Path::new(path)).ok()?;
+            diff::unchanged_worktree(&repo, path, Some((entry.id(), entry.filemode() as u32)))
+        })
+        .ok_or_else(|| GitError::NoSuchChange { path: path.into() })?;
 
     // The whole file on both sides, for the pane that draws more than the hunks. The same
     // helpers the staging surface uses, so the skip rules and the byte cap cannot drift

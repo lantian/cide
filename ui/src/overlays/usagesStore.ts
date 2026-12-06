@@ -26,6 +26,7 @@ import { diagnostics as diagnosticsApi, type ProjectId, type Usage } from '@/ipc
 import type { UsagesKind } from './usagesModel'
 
 interface UsagesStore {
+  openResult?: ((row: Usage) => void) | undefined
   /** The project the search belongs to, and what a cancel is aimed at. */
   project: ProjectId | null
   /** The identifier, when the caller knew it. Heads the popup and the empty-result notice. */
@@ -74,12 +75,14 @@ export function beginUsages(
   project: ProjectId,
   name: string | null,
   kind: UsagesKind = 'usages',
+  openResult?: (row: Usage) => void,
 ): number {
   const generation = useUsages.getState().generation + 1
   useUsages.setState({
     project,
     name,
     kind,
+    openResult,
     searching: true,
     rows: [],
     truncated: false,
@@ -108,7 +111,7 @@ export function failUsages(reason: string): void {
  */
 export function cancelUsages(): void {
   const { project, generation } = useUsages.getState()
-  useUsages.setState({ searching: false, generation: generation + 1 })
+  useUsages.setState({ searching: false, openResult: undefined, generation: generation + 1 })
   if (project !== null) {
     // Deliberately swallowed. A cancel that fails has nothing the user can do about it, and a
     // toast reading "the cancellation failed" over a popup they have already dismissed is noise

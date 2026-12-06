@@ -22,6 +22,7 @@ import { useState, type ReactNode } from 'react'
 import { TerminalPane } from './TerminalPane'
 import { EditorPane } from './EditorPane'
 import { UntitledPane } from './UntitledPane'
+import { DiffSourcePane } from './DiffSourcePane'
 import { ClipboardDiffPane } from './ClipboardDiffPane'
 import { PageTabBody, isPageTab } from './PageTabBody'
 import { ImagePane } from './ImagePane'
@@ -233,8 +234,7 @@ export function PaneBody({
   )
 
   const pairTab = useWorkspace((s) => s.boot?.workspace.projects[project ?? '']?.tabs.find((t) => t.peerChat !== undefined && pane.id in t.tree.panes))
-  const clipboardTab = useWorkspace(s => s.boot?.workspace.projects[project ?? '']?.tabs.find(t =>
-    t.kind.kind === 'clipboardDiff' && pane.id in t.tree.panes))
+  const documentTab = useWorkspace(s => s.boot?.workspace.projects[project ?? '']?.tabs.find(t => pane.id in t.tree.panes))
   // The page tab this pane belongs to, if it is one (Settings, OpenSpec, docs, docker…). Another
   // hook, so it sits with the other selectors above every early return. The tab object is the
   // snapshot's own (structurally shared), so this is `Object.is`-stable until the tab changes.
@@ -254,11 +254,14 @@ export function PaneBody({
   // unsaved text. Keying on the pane means a File tab has exactly one editor, which is what
   // makes one dirty flag per tab the right shape rather than a race.
   if (diff?.origin.kind === 'gitLab' && pane.kind === 'diff') {
-    return <ReviewEditor document={documentFromKey(diff.origin.document)} project={project ?? null} visible={onScreen ?? true} />
+    return <ReviewEditor tab={documentTab?.id} document={documentFromKey(diff.origin.document)} project={project ?? null} visible={onScreen ?? true} />
   }
-  if (clipboardTab?.kind.kind === 'clipboardDiff' && pane.kind === 'editor') {
-    return <ClipboardDiffPane snapshotId={clipboardTab.kind.snapshotId}
-      path={clipboardTab.kind.path} tab={clipboardTab.id} project={project}
+  if (documentTab?.kind.kind === 'diffSource' && pane.kind === 'editor') {
+    return <DiffSourcePane key={documentTab.id} tab={documentTab.id} source={documentTab.kind} visible={onScreen} />
+  }
+  if (documentTab?.kind.kind === 'clipboardDiff' && pane.kind === 'editor') {
+    return <ClipboardDiffPane snapshotId={documentTab.kind.snapshotId}
+      path={documentTab.kind.path} tab={documentTab.id} project={project}
       pane={pane.id} root={cwd} onScreen={onScreen} onShowHistory={onShowHistory} />
   }
 
@@ -376,6 +379,7 @@ export function PaneBody({
     return (
       <RevisionPane
         project={project}
+        tab={documentTab?.id}
         repo={revision.repo}
         path={revision.path}
         rev={revision.rev}
@@ -402,7 +406,7 @@ export function PaneBody({
    * entry_for` plans an entry only for a Claude or Shell pane), but a restored workspace that
    * ever did plan one would otherwise offer to *resume* a document.
    */
-  if (diff && diff.origin.kind === 'gitRevision' && project) {
+  if (pane.kind === 'diff' && diff && (diff.origin.kind === 'gitRevision' || diff.origin.kind === 'git') && project) {
     // `visible` is spread rather than passed, because `exactOptionalPropertyTypes` makes an
     // explicit `undefined` a different thing from an absent prop — and absent is what makes the
     // pane work the answer out of the workspace mirror instead of being told. See
@@ -410,6 +414,8 @@ export function PaneBody({
     return (
       <GitDiffPane
         project={project}
+        tab={documentTab?.id}
+        documentPath={documentTab?.kind.kind === 'diff' ? documentTab.kind.document?.path : undefined}
         spec={diff}
         {...(onScreen === undefined ? {} : { visible: onScreen })}
       />
@@ -420,7 +426,7 @@ export function PaneBody({
   // `ClaudeMcp` case is the one that matters, because it is holding an agent turn open.
   if (diff && diff.origin.kind === 'claudeMcp' && project) {
     return (
-      <ClaudeDiffPane
+      <ClaudeDiffPane visible={onScreen}
         project={project}
         requestId={diff.origin.requestId}
         oldPath={diff.oldPath}

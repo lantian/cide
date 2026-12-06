@@ -282,11 +282,23 @@ pub fn load_report(path: &Path) -> Loaded {
             // The stored `display_path` was abbreviated against whatever `$HOME` wrote the
             // file, which is not necessarily the one reading it.
             crate::workspace::refresh_display_paths(workspace);
+            // Snapshot contents live only for this process. Keep a split tab's other panes.
+            let windows = &workspace.windows;
+            let expired: Vec<_> = workspace.projects.values().flat_map(|project| {
+                project.tabs.iter().filter(|t| {
+                    matches!(t.kind, cide_ipc::TabKind::DiffSource { .. })
+                        && t.tree.panes.values().all(|p| p.kind == cide_ipc::PaneKind::Editor)
+                        && !windows.values().any(|w| matches!(w, cide_ipc::WindowRole::DetachedPane { tab, .. } if *tab == t.id))
+                }).map(|t| (project.id, t.id))
+            }).collect();
+            for (project, tab) in expired {
+                let _ = crate::workspace::close_tab(workspace, project, tab, false);
+            }
+            crate::workspace::restore_clipboard_comparisons(workspace);
             // `dirty` describes a buffer, and buffers do not survive the process — only the
             // path is stored. A restored tab is showing the file as it is on disk, so the
             // flag has to start false or `close_tab` refuses it over edits that no longer
             // exist. See `workspace::clear_dirty_flags`.
-            crate::workspace::restore_clipboard_comparisons(workspace);
             crate::workspace::clear_dirty_flags(workspace);
             // `tab_mru` arrived after `Project` did and is `#[serde(default)]`, so every file
             // written before it reads back with an empty order — which `workspace::validate`
@@ -2374,6 +2386,7 @@ mod tests {
             peer_chat: None,
             id: TabId::new(),
             kind: TabKind::Diff {
+                document: None,
                 spec: DiffSpec {
                     title: "main.rs".into(),
                     old_path: PathBuf::from("/home/dev/work/cide/src/main.rs"),

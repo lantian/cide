@@ -1,12 +1,17 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { clipboardComparison } from '@/ipc/client'
 import { getDiffView, getServerDiffView, setDiffView, subscribeDiffView } from '@/editor/diffViewMode'
 import { saveTab } from '@/editor/openBuffers'
 import { Button } from '@/kit/components/Button'
 import { EditorPane, type EditorPaneProps } from './EditorPane'
+import DiffCodeNavigation from './DiffCodeNavigation'
+import type { DiffDocuments } from './diffNavigationModel'
 import styles from './ClipboardDiffPane.module.css'
 
 export function ClipboardDiffPane({ snapshotId, ...props }: EditorPaneProps & { snapshotId: string }) {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  const documents = useMemo<DiffDocuments>(() => at => at.side === 'new'
+    ? { path: props.path, text: at.document?.toString(), source: { kind: 'buffer' } } : null, [props.path])
   const [clip, setClip] = useState<{ id: string; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const layout = useSyncExternalStore(subscribeDiffView, getDiffView, getServerDiffView)
@@ -29,7 +34,9 @@ export function ClipboardDiffPane({ snapshotId, ...props }: EditorPaneProps & { 
       </div>
     </header>
     {error ? <div role="alert">{error}</div> : null}
-    <div className={styles.editor}>
+    {clip && props.project && <DiffCodeNavigation project={props.project}
+      root={root} documents={documents} visible={props.onScreen} editorMenu />}
+    <div className={styles.editor} ref={setRoot}>
       {clip ? <EditorPane {...props} comparison={{ text: clip.text, id: clip.id, layout: layout.view }} />
         : <div role="status">Reading clipboard comparison…</div>}
     </div>

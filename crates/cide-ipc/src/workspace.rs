@@ -659,6 +659,12 @@ pub enum TabKind {
         path: PathBuf,
         dirty: bool,
     },
+    /// Read-only file from a process-local index or proposal snapshot.
+    DiffSource {
+        snapshot: ProjectId,
+        path: String,
+        title: String,
+    },
     /// An editor that has not been saved to a filesystem path yet.
     Untitled {
         title: String,
@@ -675,6 +681,10 @@ pub enum TabKind {
     },
     Diff {
         spec: DiffSpec,
+        /// Working file attached to this diff, shared with every editor of the same path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        document: Option<DiffDocument>,
         /// A **preview** tab: the one slot a single click in the git panel is allowed to
         /// re-point at another file. VS Code's preview tab, and taken deliberately.
         ///
@@ -907,7 +917,44 @@ impl SpecSubject {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiffDocument {
+    #[ts(type = "string")]
+    pub path: PathBuf,
+    pub dirty: bool,
+}
+
 impl TabKind {
+    pub fn file_document(&self) -> Option<(&PathBuf, bool)> {
+        match self {
+            Self::File { path, dirty }
+            | Self::ClipboardDiff { path, dirty, .. }
+            | Self::Diff {
+                document: Some(DiffDocument { path, dirty }),
+                ..
+            } => Some((path, *dirty)),
+            _ => None,
+        }
+    }
+
+    pub fn set_file_dirty(&mut self, value: bool) {
+        match self {
+            Self::File { dirty, .. } | Self::ClipboardDiff { dirty, .. } => *dirty = value,
+            Self::Diff {
+                document: Some(doc),
+                preview,
+                ..
+            } => {
+                doc.dirty = value;
+                if value {
+                    *preview = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether this tab may be closed. Only the pinned console may not.
     pub fn closable(&self) -> bool {
         !matches!(self, Self::ClaudeHome)
@@ -930,7 +977,7 @@ impl TabKind {
                     .to_string_lossy()
             ),
             Self::Diff { spec, .. } => spec.title.clone(),
-            Self::Revision { title, .. } => title.clone(),
+            Self::Revision { title, .. } | Self::DiffSource { title, .. } => title.clone(),
             Self::Merge { path, .. } => format!(
                 "{} — merge",
                 path.rsplit('/').next().unwrap_or(path.as_str())

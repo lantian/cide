@@ -32,6 +32,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { resolveConfig } from 'vite'
 
 const out = mkdtempSync(join(tmpdir(), 'cide-excalidraw-'))
 let failed = 0
@@ -301,7 +302,8 @@ try {
   for (const piece of ['configureServer', 'closeBundle', 'dist/prod/fonts', "'/excalidraw/fonts'"]) {
     ok(vite.includes(piece), `the plugin has ${piece}`)
   }
-  ok(/optimizeDeps: \{\s*include: \['@excalidraw\/excalidraw'\]/.test(vite),
+  const dev = await resolveConfig({}, 'serve')
+  ok(dev.optimizeDeps.include.includes('@excalidraw/excalidraw'),
     'the engine is pre-bundled up front, or its first open reloads the window mid-session')
   ok(!/public\/excalidraw/.test(vite), 'and nothing points at a committed copy under public/')
   const pkg = JSON.parse(read('package.json'))

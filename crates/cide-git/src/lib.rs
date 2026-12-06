@@ -64,6 +64,7 @@ pub mod lanes;
 pub mod log;
 pub mod merge;
 pub mod message;
+pub mod navigation;
 pub mod patch;
 /// The git half of the properties card: what this repository remembers about one path. (M70)
 pub mod properties;
@@ -73,6 +74,7 @@ mod rename;
 pub mod replay;
 pub mod repo;
 pub mod reset;
+pub mod review;
 pub mod revision;
 pub mod shelf;
 pub mod show;

@@ -291,7 +291,7 @@ pub struct TreeStatusMap {
 // --- diffs ------------------------------------------------------------------------------
 
 /// Which pair of trees a diff compares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum DiffSide {
@@ -352,6 +352,13 @@ pub struct DiffHunkView {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct FileDiff {
+    /// Immutable navigation coordinates for the comparison, captured alongside the patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub head_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub index_tree: Option<String>,
     /// Omitted for text and non-image binary diffs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -375,8 +382,8 @@ pub struct FileDiff {
     /// symlink or a deletion. The UI hides the per-hunk affordances rather than offering a
     /// control that will be refused.
     pub partial_ok: bool,
-    /// The old side's full text, lossily UTF-8 decoded, for whole-file rendering. `None`
-    /// when the side does not exist (an addition), when the file is binary, a submodule or
+    /// The old side's full UTF-8 text, for whole-file rendering. `None`
+    /// when the side does not exist (an addition), when the text is not UTF-8, the file is binary, a submodule or
     /// a typechange, or when a side exceeded the byte cap (`texts_omitted` tells those
     /// apart). Display-only: staging and selections never read it — `hunks` and `rev` stay
     /// the authoritative patch, at git's default three context lines, because that is the
@@ -1821,3 +1828,54 @@ impl std::fmt::Display for GitError {
 }
 
 impl std::error::Error for GitError {}
+
+/// Where a local review thread currently lands in one of the Git comparisons.
+/// The UI only paints the location when the displayed patch matches `rev`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalReviewLocation {
+    pub comparison: DiffSide,
+    pub path: String,
+    pub side: crate::gitlab::GitLabSide,
+    pub line: u32,
+    pub rev: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalReviewNote {
+    pub draft: crate::gitlab::GitLabDraft,
+    pub locations: Vec<LocalReviewLocation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(export)]
+pub enum LocalNoteAction {
+    Create {
+        path: String,
+        comparison: DiffSide,
+        side: crate::gitlab::GitLabSide,
+        line: u32,
+        rev: String,
+        body: String,
+    },
+    Edit {
+        id: String,
+        body: String,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalReviewState {
+    pub remote: Option<String>,
+    pub notes: Vec<LocalReviewNote>,
+    pub run: Option<(crate::RunId, crate::Harness)>,
+}

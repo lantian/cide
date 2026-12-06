@@ -503,7 +503,10 @@ pub fn reinsert_tab(
 pub fn tab_outlives_close(kind: &TabKind) -> bool {
     match kind {
         TabKind::Diff { spec, .. } => !matches!(spec.origin, DiffOrigin::ClaudeMcp { .. }),
-        TabKind::Merge { .. } | TabKind::ClipboardDiff { .. } | TabKind::Untitled { .. } => false,
+        TabKind::Merge { .. }
+        | TabKind::ClipboardDiff { .. }
+        | TabKind::DiffSource { .. }
+        | TabKind::Untitled { .. } => false,
         // **False**, and it is the same argument `toolWindowModel.ts` makes about contributed
         // bottom tabs. An inspect tab is a view of a container that exists *now*; nothing
         // durable is in it, the document is re-read on every open, and a container is removed
@@ -675,9 +678,7 @@ fn adopt_layout(ws: &Workspace, mut project: Project) -> Option<Project> {
     }
 
     for tab in &mut project.tabs {
-        if let TabKind::File { dirty, .. } | TabKind::ClipboardDiff { dirty, .. } = &mut tab.kind {
-            *dirty = false;
-        }
+        tab.kind.set_file_dirty(false);
     }
 
     // Detached panes go back into tabs. `drain` rather than iterating, because a pane that
@@ -729,9 +730,7 @@ fn adopt_layout(ws: &Workspace, mut project: Project) -> Option<Project> {
 /// quit path asks. Both callers want the same list in the same shape, and a second traversal
 /// that agreed with this one by inspection is a second traversal that stops agreeing.
 ///
-/// A tab is unsaved when it is a [`TabKind::File`] whose `dirty` flag is set. Nothing else
-/// in the tree can hold unwritten work: a diff tab's edits are answered rather than saved,
-/// and a terminal has no buffer.
+/// File editors and comparisons can share the same unsaved document. Report it once.
 pub fn unsaved_tabs(ws: &Workspace, only: Option<ProjectId>) -> Vec<UnsavedTab> {
     let mut out = Vec::new();
     for (id, p) in &ws.projects {
@@ -771,8 +770,10 @@ pub fn unsaved_in_tab(
     Ok(unsaved.filter(|u| {
         !p.tabs.iter().any(|other| {
             other.id != tab
-                && matches!(&other.kind,
-            TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } if Some(path) == u.path.as_ref())
+                && other
+                    .kind
+                    .file_document()
+                    .is_some_and(|(path, _)| Some(path) == u.path.as_ref())
         })
     }))
 }
@@ -812,11 +813,10 @@ pub fn close_pane(
     // Immutable borrow first, like `close_tab`: a refusal must leave `rev` untouched.
     if !force {
         let t = self::tab(ws, project, tab)?;
-        let is_editor = t
-            .tree
-            .panes
-            .get(&pane)
-            .is_some_and(|p| p.kind == PaneKind::Editor);
+        let is_editor = t.tree.panes.get(&pane).is_some_and(|p| {
+            p.kind == PaneKind::Editor
+                || (p.kind == PaneKind::Diff && t.kind.file_document().is_some())
+        });
         if is_editor && let Some(unsaved) = unsaved_in_tab(ws, project, tab)? {
             return Err(CoreError::UnsavedChanges {
                 tabs: vec![unsaved],
@@ -826,6 +826,11 @@ pub fn close_pane(
 
     let t = tab_mut(ws, project, tab)?;
     crate::layout::close(&mut t.tree, pane)?;
+    if let TabKind::Diff { document, .. } = &mut t.kind
+        && !t.tree.panes.values().any(|p| p.kind == PaneKind::Diff)
+    {
+        *document = None;
+    }
     if let TabKind::Untitled { dirty, .. } = &mut t.kind
         && !t
             .tree
@@ -1042,6 +1047,7 @@ pub fn preview_diff_tab(
             TabKind::Diff {
                 spec,
                 preview: true,
+                ..
             } if slot_of(&spec.origin) == Some(slot) => Some(t.id),
             _ => None,
         }))
@@ -1081,11 +1087,8 @@ pub fn preview_diff_tab(
 /// * A tab holding unsaved work — [`CoreError::UnsavedChanges`]. Asked through
 ///   [`unsaved_in_tab`], the same query [`close_tab`] uses, and for the same reason: a guard
 ///   that decides "unsaved" its own way is a guard that will one day disagree with the dialog
-///   it triggers. Today it can never fire — only a [`TabKind::File`] can be dirty and the git
-///   diff pane is a viewer with staging ticks, not an editor — but retargeting *is* a
-///   discard, so it asks rather than assuming. (The ticks themselves are not workspace state:
-///   they live in the pane and in `partialStore.ts`, keyed by repo and path, so they are
-///   re-found rather than lost when the tab comes back to that file.)
+///   it triggers. Editing the working file pins its preview and gives it the same guard
+///   as an ordinary file tab.
 ///
 /// Renaming the panes is part of the operation, not a courtesy. A diff pane's `title` is
 /// what the pane header draws, and it was written at open time from the old spec; leaving it
@@ -1137,9 +1140,15 @@ pub fn retarget_diff(
     let torn_out = detached_panes_of(ws, project, tab);
 
     let t = tab_mut(ws, project, tab)?;
-    let TabKind::Diff { spec: slot, .. } = &mut t.kind else {
+    let TabKind::Diff {
+        spec: slot,
+        document,
+        ..
+    } = &mut t.kind
+    else {
         unreachable!("checked above under an immutable borrow")
     };
+    *document = None;
     *slot = spec;
     for pane in t.tree.panes.values_mut() {
         if pane.kind == PaneKind::Diff {
@@ -1237,11 +1246,11 @@ pub fn promote_diff(ws: &mut Workspace, project: ProjectId, tab: TabId) -> Resul
 ///
 /// # What is deliberately left alone
 ///
-/// * **[`TabKind::Diff`]**. A `ClaudeMcp` diff is the one tab that holds an agent's turn open, and
+/// * **A diff without an attached file**. A `ClaudeMcp` diff is the one tab that holds an agent's turn open, and
 ///   its spec is the *key the pane fetches by* (`claude_diff_content`) rather than a label —
 ///   re-pointing it would leave a `claude` blocked on a request nobody can answer, which is the
 ///   failure `cmd::ide`'s "every early return must cancel first" rule exists to prevent. A `Git`
-///   diff's paths are repo-relative, so this function does not hold enough to rewrite one.
+///   comparison names repository-relative paths. An attached file follows the move in a regular editor.
 /// * **[`TabKind::Revision`] and [`TabKind::Merge`]**, for the second of those reasons: both spell
 ///   their path repo-relative, and a revision tab names a blob in a commit that a rename in the
 ///   working tree does not touch.
@@ -1263,10 +1272,7 @@ pub fn retarget_paths(ws: &mut Workspace, moves: &[(PathBuf, PathBuf)]) {
         .iter()
         .flat_map(|(id, p)| {
             p.tabs.iter().filter_map(move |t| {
-                let (TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. }) = &t.kind
-                else {
-                    return None;
-                };
+                let (path, _) = t.kind.file_document()?;
                 let next = moves
                     .iter()
                     .find_map(|(from, to)| moved_path(path, from, to))?;
@@ -1287,10 +1293,26 @@ pub fn retarget_paths(ws: &mut Workspace, moves: &[(PathBuf, PathBuf)]) {
         let Ok(t) = tab_mut(ws, project, tab) else {
             continue;
         };
-        if let TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } = &mut t.kind {
-            *path = next;
+        // A filesystem move can cross repository boundaries. Keep the shared
+        // document and its history in an editor when its Git comparison loses its path.
+        let was_diff = matches!(t.kind, TabKind::Diff { .. });
+        match &mut t.kind {
+            TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } => *path = next,
+            TabKind::Diff {
+                document: Some(doc),
+                ..
+            } => {
+                t.kind = TabKind::File {
+                    path: next,
+                    dirty: doc.dirty,
+                };
+            }
+            _ => continue,
         }
         for pane in t.tree.panes.values_mut() {
+            if was_diff && pane.kind == PaneKind::Diff {
+                pane.kind = PaneKind::Editor;
+            }
             if pane.kind == PaneKind::Editor {
                 pane.title = title.clone();
             }
@@ -1299,10 +1321,13 @@ pub fn retarget_paths(ws: &mut Workspace, moves: &[(PathBuf, PathBuf)]) {
             continue;
         };
         for id in torn_out {
-            if let Some(pane) = p.detached.get_mut(&id)
-                && pane.kind == PaneKind::Editor
-            {
-                pane.title = title.clone();
+            if let Some(pane) = p.detached.get_mut(&id) {
+                if was_diff && pane.kind == PaneKind::Diff {
+                    pane.kind = PaneKind::Editor;
+                }
+                if pane.kind == PaneKind::Editor {
+                    pane.title = title.clone();
+                }
             }
         }
     }
@@ -2380,7 +2405,8 @@ pub fn repair_after_salvage(ws: &mut Workspace) {
 pub fn clear_dirty_flags(ws: &mut Workspace) {
     for p in ws.projects.values_mut() {
         for t in &mut p.tabs {
-            if let TabKind::File { dirty, .. } | TabKind::Untitled { dirty, .. } = &mut t.kind {
+            t.kind.set_file_dirty(false);
+            if let TabKind::Untitled { dirty, .. } = &mut t.kind {
                 *dirty = false;
             }
         }
@@ -2732,12 +2758,9 @@ fn validate_windows(ws: &Workspace) -> Result<()> {
 /// [`unsaved_in_tab`] cannot answer differently about the same tab — which they would
 /// eventually, as one of them grew a case the other did not.
 fn describe_unsaved(id: ProjectId, p: &Project, t: &Tab) -> Option<UnsavedTab> {
-    let path = match &t.kind {
-        TabKind::File { path, dirty: true }
-        | TabKind::ClipboardDiff {
-            path, dirty: true, ..
-        } => Some(path.clone()),
-        TabKind::Untitled { dirty: true, .. } => None,
+    let path = match t.kind.file_document() {
+        Some((path, true)) => Some(path.clone()),
+        None if matches!(t.kind, TabKind::Untitled { dirty: true, .. }) => None,
         _ => return None,
     };
     Some(UnsavedTab {
@@ -2915,6 +2938,7 @@ fn build_demo() -> Result<Workspace> {
         &mut ws,
         sandbox,
         TabKind::Diff {
+            document: None,
             spec: DiffSpec {
                 title: "main.rs".into(),
                 old_path: home.join("scratch/sandbox/src/main.rs"),
@@ -3888,6 +3912,7 @@ mod tests {
             &mut ws,
             id,
             TabKind::Diff {
+                document: None,
                 spec: DiffSpec {
                     title: "main.rs".into(),
                     old_path: PathBuf::from("/home/dev/work/cide/src/main.rs"),
@@ -5949,6 +5974,7 @@ mod tests {
             ws,
             project,
             TabKind::Diff {
+                document: None,
                 spec: spec.clone(),
                 preview,
             },
@@ -5956,6 +5982,98 @@ mod tests {
         )
         .expect("a diff tab opens");
         (id, spec)
+    }
+
+    #[test]
+    fn editing_a_diff_pins_the_preview_and_guards_the_last_view_of_the_file() {
+        let mut ws = Workspace::default();
+        let project = open(&mut ws, "/repo");
+        let (id, _) = open_diff(&mut ws, project, "a.txt", true);
+        let path = PathBuf::from("/repo/a.txt");
+        let t = tab_mut(&mut ws, project, id).unwrap();
+        let TabKind::Diff { document, .. } = &mut t.kind else {
+            unreachable!()
+        };
+        *document = Some(cide_ipc::DiffDocument {
+            path: path.clone(),
+            dirty: false,
+        });
+        t.kind.set_file_dirty(true);
+        assert_eq!(
+            preview_diff_tab(&ws, project, PreviewSlot::Working).unwrap(),
+            None
+        );
+        assert!(matches!(
+            retarget_diff(&mut ws, project, id, git_spec("b.txt")),
+            Err(CoreError::UnsavedChanges { .. })
+        ));
+        assert!(matches!(
+            close_tab(&mut ws, project, id, false),
+            Err(CoreError::UnsavedChanges { .. })
+        ));
+        let pane = *tab(&ws, project, id)
+            .unwrap()
+            .tree
+            .panes
+            .keys()
+            .next()
+            .unwrap();
+        assert!(matches!(
+            close_pane(&mut ws, project, id, pane, false),
+            Err(CoreError::UnsavedChanges { .. })
+        ));
+        let peer = open_file(&mut ws, project, "/repo/a.txt", true);
+        assert_eq!(unsaved_tabs(&ws, Some(project)).len(), 1);
+        close_tab(&mut ws, project, peer, false).unwrap();
+        assert_eq!(
+            unsaved_in_tab(&ws, project, id).unwrap().unwrap().path,
+            Some(path)
+        );
+        tab_mut(&mut ws, project, id)
+            .unwrap()
+            .kind
+            .set_file_dirty(false);
+        assert_eq!(
+            preview_diff_tab(&ws, project, PreviewSlot::Working).unwrap(),
+            None
+        );
+        retarget_diff(&mut ws, project, id, git_spec("b.txt")).unwrap();
+        assert!(
+            tab(&ws, project, id)
+                .unwrap()
+                .kind
+                .file_document()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_moved_working_file_keeps_its_dirty_buffer_under_the_new_name() {
+        let mut ws = Workspace::default();
+        let project = open(&mut ws, "/repo");
+        let (id, _) = open_diff(&mut ws, project, "a.txt", false);
+        let t = tab_mut(&mut ws, project, id).unwrap();
+        let TabKind::Diff { document, .. } = &mut t.kind else {
+            unreachable!()
+        };
+        *document = Some(cide_ipc::DiffDocument {
+            path: "/repo/a.txt".into(),
+            dirty: true,
+        });
+        let next = PathBuf::from("/repo/b.txt");
+        retarget_paths(&mut ws, &[("/repo/a.txt".into(), next.clone())]);
+        let t = tab(&ws, project, id).unwrap();
+        assert_eq!(t.kind.file_document(), Some((&next, true)));
+        assert!(
+            t.tree
+                .panes
+                .values()
+                .any(|pane| pane.kind == PaneKind::Editor)
+        );
+        assert_eq!(
+            unsaved_in_tab(&ws, project, id).unwrap().unwrap().path,
+            Some(next)
+        );
     }
 
     /// The shape `cmd::file::git_diff_spec` produces, without depending on the app crate.
@@ -6005,6 +6123,7 @@ mod tests {
         assert_eq!(
             kind_of(&ws, project, id),
             TabKind::Diff {
+                document: None,
                 spec: wanted,
                 preview: true,
             },
@@ -6124,6 +6243,7 @@ mod tests {
             &mut ws,
             project,
             TabKind::Diff {
+                document: None,
                 spec: spec.clone(),
                 preview: false,
             },
@@ -6138,6 +6258,7 @@ mod tests {
         assert_eq!(
             kind_of(&ws, project, id),
             TabKind::Diff {
+                document: None,
                 spec,
                 preview: false
             }
@@ -6245,6 +6366,7 @@ mod tests {
             &mut ws,
             project,
             TabKind::Diff {
+                document: None,
                 spec: spec.clone(),
                 preview: true,
             },
@@ -6276,6 +6398,7 @@ mod tests {
         assert_eq!(
             kind_of(&ws, project, working),
             TabKind::Diff {
+                document: None,
                 spec: working_spec,
                 preview: true
             },
@@ -6290,6 +6413,7 @@ mod tests {
             &mut ws,
             project,
             TabKind::Diff {
+                document: None,
                 spec: spec.clone(),
                 preview: true,
             },
@@ -6303,6 +6427,7 @@ mod tests {
         assert_eq!(
             kind_of(&ws, project, revision),
             TabKind::Diff {
+                document: None,
                 spec,
                 preview: true
             }
@@ -6628,6 +6753,7 @@ mod tests {
             &mut ws,
             a,
             TabKind::Diff {
+                document: None,
                 spec: DiffSpec {
                     title: "agent".into(),
                     old_path: PathBuf::from("/home/dev/a/x"),
@@ -6767,6 +6893,7 @@ mod tests {
             dirty: true
         }));
         assert!(!tab_outlives_close(&TabKind::Diff {
+            document: None,
             spec: DiffSpec {
                 title: "agent".into(),
                 old_path: PathBuf::from("/x"),

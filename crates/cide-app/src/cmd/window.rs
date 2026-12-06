@@ -27,6 +27,43 @@ use crate::cmd::project::Mutated;
 use crate::windows;
 use crate::workspace_state::WorkspaceState;
 
+/// Zoom the invoking window. A pointer anchor is a fraction of the full webview on each
+/// axis, so a Retina backing scale or webview zoom cannot change which screen was clicked.
+#[tauri::command]
+pub async fn window_toggle_zoom(
+    window: tauri::Window,
+    anchor: Option<[f64; 2]>,
+) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        windows::macos::zoom(window, true, anchor).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = anchor;
+        let zoomed = window.is_maximized().map_err(|e| e.to_string())?;
+        if zoomed {
+            window.unmaximize()
+        } else {
+            window.maximize()
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(!zoomed)
+    }
+}
+
+#[tauri::command]
+pub async fn window_is_zoomed(window: tauri::Window) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        windows::macos::zoom(window, false, None).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.is_maximized().map_err(|e| e.to_string())
+    }
+}
+
 /// The pane's on-screen size in logical pixels, as the frontend last laid it out.
 ///
 /// Optional on the wire because only the frontend can know it: Rust never measures a pane,
@@ -942,6 +979,10 @@ pub fn intercept_close(app: &AppHandle, label: &WindowLabel) -> bool {
                 t.kind,
                 cide_ipc::TabKind::File { .. }
                     | cide_ipc::TabKind::ClipboardDiff { .. }
+                    | cide_ipc::TabKind::Diff {
+                        document: Some(_),
+                        ..
+                    }
                     | cide_ipc::TabKind::Untitled { .. }
             )
         })

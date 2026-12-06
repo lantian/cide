@@ -53,6 +53,7 @@ function tabTitle(kind: TabKind, console: string): string {
       return kind.path.split('/').at(-1) ?? kind.path
     case 'diff':
       return kind.spec.title
+    case 'diffSource':
     case 'revision':
       return kind.title
     case 'merge':

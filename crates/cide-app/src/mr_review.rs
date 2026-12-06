@@ -40,8 +40,62 @@ const DIFF_BUDGET: usize = 200 * 1024;
 /// What `cide_mr_info` quotes of each existing note — enough to recognise a point, not a thread.
 const NOTE_BUDGET: usize = 600;
 
+pub(crate) enum Target {
+    MergeRequest { review: String, checkout: PathBuf },
+    WorkingTree(std::sync::Arc<cide_git::review::Snapshot>),
+}
+
+pub(crate) fn dispatch_spec(
+    root: &Path,
+    project: cide_ipc::ProjectId,
+    harness: Harness,
+    prompt: String,
+    agent_label: String,
+    target: Target,
+) -> Result<crate::agents::DispatchSpec, String> {
+    let h = cide_agents::harness::for_kind(harness)
+        .ok_or_else(|| format!("This build cannot run {harness:?}"))?;
+    let (review, cwd, brief, local) = match target {
+        Target::MergeRequest { review, checkout } => {
+            (review, checkout, review::review_brief(h), None)
+        }
+        Target::WorkingTree(s) => (
+            cide_git::review::key(&s.root),
+            s.checkout(),
+            review::local_review_brief(h),
+            Some(s),
+        ),
+    };
+    Ok(crate::agents::DispatchSpec {
+        planning_policy: cide_ipc::PlanningPolicy::Skip,
+        planning: None,
+        project,
+        agent: cide_ipc::AgentId(REVIEW_AGENT.into()),
+        agent_label,
+        harness,
+        task: None,
+        task_title: None,
+        change: None,
+        prompt,
+        agent_limit: 4,
+        project_limit: cide_agents::load_project(root).config.agents.max_concurrent,
+        checkout: None,
+        pool: Vec::new(),
+        notify: cide_ipc::RunNotify::Silent,
+        purpose: RunPurpose::MrReview {
+            review,
+            cwd,
+            brief,
+            local,
+            tools: claude_allowed_tools(),
+            harness,
+        },
+    })
+}
+
 /// The tools a review connection is served. One per connection, like `ProjectTools`.
 pub(crate) struct ReviewTools {
+    local: Option<std::sync::Arc<cide_git::review::Snapshot>>,
     app: AppHandle,
     run: RunId,
     review: String,
@@ -53,6 +107,7 @@ pub(crate) struct ReviewTools {
 impl ReviewTools {
     pub(crate) fn new(
         app: AppHandle,
+        local: Option<std::sync::Arc<cide_git::review::Snapshot>>,
         run: RunId,
         review: String,
         label: String,
@@ -60,6 +115,7 @@ impl ReviewTools {
         cwd: PathBuf,
     ) -> Self {
         Self {
+            local,
             app,
             run,
             review,
@@ -76,6 +132,36 @@ impl ToolAccess for ReviewTools {
     }
 
     fn call(&self, name: &str, arguments: &Value) -> ToolResult {
+        if let Some(snapshot) = &self.local {
+            let comparison = match arguments
+                .get("comparison")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+            {
+                Ok(side) => side,
+                Err(_) => return ToolResult::error("Unknown local diff comparison"),
+            };
+            let sink = LocalSink {
+                tools: self,
+                snapshot,
+                comparison,
+                notes: cide_git::review::Notes::new(&snapshot.root),
+            };
+            let result = review::dispatch(name, arguments, &sink)
+                .unwrap_or_else(|| ToolResult::error(format!("no such tool: {name}")));
+            if !result.is_error
+                && !matches!(
+                    name,
+                    review::tool::MR_INFO | review::tool::MR_DIFF | review::tool::MR_DRAFTS
+                )
+            {
+                crate::emit::local_review_changed(
+                    &self.app,
+                    cide_git::repo::repo_id(&snapshot.root),
+                );
+            }
+            return result;
+        }
         let service = match self
             .app
             .try_state::<crate::cmd::gitlab::GitLabState>()
@@ -106,23 +192,22 @@ struct Sink<'a> {
     changed: AtomicBool,
 }
 
-impl Sink<'_> {
+impl ReviewTools {
     fn run(&self) -> String {
-        self.tools.run.to_string()
+        self.run.to_string()
     }
 
     /// This run as a draft's author, with the conversation it is in — which is what a later
     /// Discuss resumes if this run is gone by then (M101).
     fn author(&self) -> GitLabDraftAuthor {
         GitLabDraftAuthor {
-            label: self.tools.label.clone(),
-            harness: Some(self.tools.harness),
+            label: self.label.clone(),
+            harness: Some(self.harness),
             run: Some(self.run()),
             conversation: self
-                .tools
                 .app
                 .try_state::<std::sync::Arc<crate::agents::AgentRegistry>>()
-                .and_then(|registry| registry.conversation_id(self.tools.run)),
+                .and_then(|registry| registry.conversation_id(self.run)),
         }
     }
 }
@@ -151,7 +236,7 @@ impl ReviewSink for Sink<'_> {
                 line: request.line,
                 side: request.side,
             },
-            self.author(),
+            self.tools.author(),
         )?;
         self.changed.store(true, Ordering::Relaxed);
         Ok(draft)
@@ -167,7 +252,7 @@ impl ReviewSink for Sink<'_> {
         body: Option<String>,
         severity: Option<GitLabSeverity>,
     ) -> Result<GitLabDraft, String> {
-        let run = self.run();
+        let run = self.tools.run();
         let edited =
             self.service
                 .draft_edit(&self.tools.review, draft, body, severity, Some(&run))?;
@@ -176,16 +261,20 @@ impl ReviewSink for Sink<'_> {
     }
 
     fn reply(&self, draft: &str, body: String) -> Result<GitLabDraft, String> {
-        let run = self.run();
-        let replied =
-            self.service
-                .draft_reply(&self.tools.review, draft, self.author(), body, Some(&run))?;
+        let run = self.tools.run();
+        let replied = self.service.draft_reply(
+            &self.tools.review,
+            draft,
+            self.tools.author(),
+            body,
+            Some(&run),
+        )?;
         self.changed.store(true, Ordering::Relaxed);
         Ok(replied)
     }
 
     fn discard(&self, draft: &str) -> Result<(), String> {
-        let run = self.run();
+        let run = self.tools.run();
         let removed =
             self.service
                 .draft_discard(&self.tools.review, &[draft.to_string()], Some(&run))?;
@@ -194,6 +283,99 @@ impl ReviewSink for Sink<'_> {
         }
         self.changed.store(true, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+struct LocalSink<'a> {
+    tools: &'a ReviewTools,
+    snapshot: &'a cide_git::review::Snapshot,
+    comparison: Option<cide_ipc::git::DiffSide>,
+    notes: cide_git::review::Notes,
+}
+
+impl ReviewSink for LocalSink<'_> {
+    fn info(&self) -> Result<Value, String> {
+        let files = self.snapshot.inventory().map_err(|e| e.to_string())?;
+        let files: Vec<_> = files.iter().map(|f| json!({
+            "path": f.path, "old_path": f.old_path, "comparison": f.comparison, "staged": f.staged, "unstaged": f.unstaged,
+            "status": cide_git::diff::state_of(f.status)
+        })).collect();
+        let threads: Vec<_> = self
+            .drafts()?
+            .iter()
+            .map(|d| {
+                json!({
+                    "path": d.path, "line": d.line, "body": clip(&d.body, NOTE_BUDGET)
+                })
+            })
+            .collect();
+        Ok(
+            json!({ "title": "Local working changes", "checkout": self.snapshot.checkout(),
+            "base_sha": self.snapshot.base, "changed_files": files, "existing_threads": threads,
+            "comparisons": "HEAD to working tree by default, staged if a file has no net change. Use comparison staged or unstaged to inspect either side of the index." }),
+        )
+    }
+
+    fn diff(&self, path: Option<&str>) -> Result<String, String> {
+        let mut out = String::new();
+        for (comparison, file) in self
+            .snapshot
+            .files(self.comparison, path)
+            .map_err(|e| e.to_string())?
+        {
+            out.push_str(&format!("Comparison: {comparison:?}\n"));
+            out.push_str(&String::from_utf8_lossy(&file.render()));
+            if path.is_none() && out.len() > DIFF_BUDGET {
+                out.push_str("\nAsk for the remaining files one path at a time.\n");
+                break;
+            }
+        }
+        if path.is_some() && out.is_empty() {
+            return Err("File is outside this comparison".into());
+        }
+        Ok(out)
+    }
+
+    fn drafts(&self) -> Result<Vec<GitLabDraft>, String> {
+        self.notes.drafts().map_err(|e| e.to_string())
+    }
+    fn draft(&self, req: DraftRequest) -> Result<GitLabDraft, String> {
+        self.notes
+            .finding(
+                self.snapshot,
+                req.path.as_deref(),
+                req.line,
+                req.side,
+                self.comparison,
+                req.body,
+                req.severity,
+                self.tools.author(),
+            )
+            .map_err(|e| e.to_string())
+    }
+    fn edit(
+        &self,
+        id: &str,
+        body: Option<String>,
+        severity: Option<GitLabSeverity>,
+    ) -> Result<GitLabDraft, String> {
+        self.notes
+            .edit(
+                id,
+                cide_git::review::NoteEdit { body, severity },
+                Some(&self.tools.run()),
+            )
+            .map_err(|e| e.to_string())
+    }
+    fn reply(&self, id: &str, body: String) -> Result<GitLabDraft, String> {
+        self.notes
+            .reply(id, body, self.tools.author(), Some(&self.tools.run()))
+            .map_err(|e| e.to_string())
+    }
+    fn discard(&self, id: &str) -> Result<(), String> {
+        self.notes
+            .remove(id, Some(&self.tools.run()))
+            .map_err(|e| e.to_string())
     }
 }
 

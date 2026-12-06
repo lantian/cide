@@ -3,6 +3,7 @@ import { resolve, sep } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import manifest from './package.json' with { type: 'json' }
 
 // The repository this `ui/` sits in. The audits (`run.sh --audit-*`) need a real project to
 // open, and the only one guaranteed to exist on the machine running them is the checkout
@@ -81,13 +82,22 @@ function excalidrawFonts(): Plugin {
 export default defineConfig(({ command }) => ({
   plugins: [react(), excalidrawFonts()],
 
-  // Pre-bundled up front. The package is reached only through a dynamic `import()` one chunk
-  // deep (`panes/ExcalidrawPane.tsx`), and a dependency the scanner misses is discovered on
-  // first use — at which point Vite logs *new dependencies optimized, reloading* and reloads
-  // the page. In this app a page reload mid-session drops every terminal's attachment, so the
-  // optimizer is told rather than left to find out.
+  // Finish the dependency bundle before serving the first webview. During discovery Vite
+  // gives React a temporary URL. A cached hook module can keep that URL across a restart
+  // and call a different React instance from the renderer. The explicit optimizer uses the
+  // final dependency hash on both cold and warm starts.
   optimizeDeps: {
-    include: ['@excalidraw/excalidraw'],
+    noDiscovery: true,
+    include: [
+      ...Object.keys(manifest.dependencies).filter(name => !name.startsWith('@fontsource/')),
+      // The app also imports these subpaths. The React plugin includes its JSX runtimes.
+      '@tauri-apps/api/core',
+      '@tauri-apps/api/event',
+      '@tauri-apps/api/webview',
+      '@tauri-apps/api/window',
+      'react-dom/client',
+      'zustand/react/shallow',
+    ],
   },
 
   // Substituted into `App.tsx`'s `AUDIT_PROJECT_ROOT`. Only while *serving*: a production
@@ -98,10 +108,9 @@ export default defineConfig(({ command }) => ({
     __CIDE_REPO_ROOT__: JSON.stringify(command === 'serve' ? repoRoot : ''),
   },
 
-  // Declared here as well as in tsconfig `paths`. tsconfig covers typechecking, but
-  // Vite's dependency pre-bundling scan does not read it, and without this the scan fails
-  // on every `@/` import and silently skips pre-bundling.
+  // Keep runtime resolution of @/ imports in sync with tsconfig paths.
   resolve: {
+    dedupe: ['react', 'react-dom'],
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },

@@ -1,4 +1,5 @@
 /** File views share this session locally; compare-and-swap keeps detached windows coherent. */
+import { fileDocumentPath } from '@/editor/fileDocument'
 import { Annotation, Prec, StateEffect, Transaction } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { events, file, sharedDocument, type FileStamp } from '@/ipc/client'
@@ -24,14 +25,15 @@ let listening: Promise<unknown> | null = null
 
 function listen(): void {
   if (!listening) void events.onWorkspaceChanged(workspace => {
-    const tabs = Object.values(workspace.projects).flatMap(p => p.tabs.flatMap(t =>
-      t.kind.kind === 'untitled' && Object.values(t.tree.panes).some(pane => pane.kind === 'editor')
-        ? [{ id: t.id, path: untitledKey(t.id) }]
-        : t.kind.kind === 'file' || t.kind.kind === 'clipboardDiff' ? [{ id: t.id, path: t.kind.path }] : []))
+    const tabs = Object.values(workspace.projects).flatMap(p => p.tabs.flatMap(t => {
+      const path = t.kind.kind === 'untitled' && Object.values(t.tree.panes).some(pane => pane.kind === 'editor')
+        ? untitledKey(t.id) : fileDocumentPath(t.kind)
+      return path === null ? [] : [{ id: t.id, path, diff: t.kind.kind === 'diff' }]
+    }))
     const paths = new Set(tabs.map(t => t.path))
     for (const [path, session] of sessions) if (!paths.has(path)) {
       sessions.delete(path)
-      const renamed = tabs.find(t => session.tabs.has(t.id))
+      const renamed = tabs.find(t => !t.diff && session.tabs.has(t.id))
       if (renamed) {
         session.path = renamed.path
         sessions.set(renamed.path, session)

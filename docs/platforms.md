@@ -347,12 +347,21 @@ at before choosing:
   that a pick on a background app both activates cide and raises the right window. Note this is
   deliberately *not* tied to the window mode — see the module header for why the mode that most
   needs it is the one where the desktop cannot see projects at all.
-* **The title bar.** The window is built `decorations(false)` (ADR 0006). The macOS idiom is
-  `TitleBarStyle::Overlay` + `hidden_title(true)`, which restores native edge resize, rounded
-  corners, the window shadow and real traffic lights — at which point `windowControls.ts`'s
-  `MAC` layout becomes dead code and the header has to reserve ~78px of leading inset instead.
-  That is a design decision. Until it is made, the header draws its own buttons on the left and
-  the OS resizes the edges.
+* **The title bar and multiple displays.** macOS uses a titled, resizable window with the
+  webview overlaid on its title bar. Cide draws the three controls. AppKit handles edge drags.
+  Double-clicking the header or a project tab and clicking the green button fill the usable
+  area of the display that received the click. A second toggle restores the window there.
+  Each window remembers its display and position in points in the profile's
+  `window-placements.json`. If that display sleeps or disconnects, the window fits on an
+  available display. It returns when its display wakes unless the user moved, resized or
+  zoomed it in the meantime.
+
+  To check on hardware, put a shell and a detached window on different displays. Drag the
+  shell until its header is on the MacBook and most of its content is still on the external
+  display. Double-click the header twice and resize by a corner. Repeat with the external
+  display to the left and above the MacBook. Lock and unlock, unplug and reconnect, and
+  relaunch with the external display absent. Check the return once after typing on the
+  MacBook and once after moving the window there. Only the move claims the new placement.
 * **The menu bar.** cide calls no `.enable_macos_default_menu(false)`, and the menu it sets
   (`cide-app`'s `app_menu`) is tauri's `Menu::default` with items inserted, none replaced:
   *Check for Updates…* after *About* (M127) and *Settings…* below it, and a File menu (M198) —

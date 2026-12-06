@@ -1,3 +1,4 @@
+import { planReveal, registerReveal, tabRevealKey } from '@/editor/revealRequest'
 import { cideHighlightStyle } from '@/editor/highlight'
 import { useEffect, useRef, useState } from 'react'
 import { EditorState, type Extension } from '@codemirror/state'
@@ -38,11 +39,13 @@ import { CommentWalk } from './CommentWalk'
 import styles from './GitLab.module.css'
 
 export function ReviewEditor({
+  tab,
   document: input,
   project,
   visible = true,
 }: {
   document: Document
+  tab?: string | undefined
   project: string | null
   visible?: boolean
 }) {
@@ -63,6 +66,7 @@ export function ReviewEditor({
   const [busy, setBusy] = useState(false)
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
+  const [sourceView, setSourceView] = useState<EditorView | null>(null)
   const [root, setRoot] = useState(
     roots.get(`${doc.review}:${doc.refs.head_sha}`) ?? '',
   )
@@ -81,7 +85,6 @@ export function ReviewEditor({
     async function load() {
       const d = await loadReview(doc.review)
       if (doc.mode === 'diff') return { old: '', next: '' }
-      const change = doc.change
       const source = d.mr.source_project_id ?? d.mr.project_id
       if (doc.mode === 'source') {
         try {
@@ -111,26 +114,14 @@ export function ReviewEditor({
           return { old: '', next }
         }
       }
-      const old = change?.new_file
-        ? ''
-        : await api<string>({
-            kind: 'file',
-            review: doc.review,
-            project: d.mr.target_project_id,
-            path: change?.old_path ?? doc.oldPath ?? doc.path,
-            sha: doc.refs.base_sha,
-          })
-      if (doc.mode === 'base') return { old: '', next: old }
-      const next = change?.deleted_file
-        ? ''
-        : await api<string>({
-            kind: 'file',
-            review: doc.review,
-            project: source,
-            path: change?.new_path ?? doc.path,
-            sha: doc.refs.head_sha,
-          })
-      return { old, next }
+      const old = await api<string>({
+        kind: 'file',
+        review: doc.review,
+        project: d.mr.target_project_id,
+        path: doc.oldPath ?? doc.change?.old_path ?? doc.path,
+        sha: doc.refs.base_sha,
+      })
+      return { old: '', next: old }
     }
     void load().then(
       (value) => {
@@ -149,7 +140,7 @@ export function ReviewEditor({
     let alive = true
     let cleanup = () => {}
     async function mount() {
-      const language = await loadLanguage(doc.path)
+      const language = await loadLanguage(doc.mode === 'base' ? doc.oldPath ?? doc.path : doc.path)
       if (!alive || !host.current) return
       const polarity = polaritySlot()
       const common: Extension[] = [
@@ -199,6 +190,7 @@ export function ReviewEditor({
         })
       }
       const stops = [single].map((v) => watchPolarity(v, polarity))
+      setSourceView(single)
       if (doc.mode === 'source' && root)
         void diagnostics.didOpen(
           reviewProject(doc.review, doc.refs.head_sha),
@@ -207,6 +199,7 @@ export function ReviewEditor({
           text!.next,
         )
       cleanup = () => {
+        setSourceView(null)
         stops.forEach((stop) => stop())
         single?.destroy()
         view.current = null
@@ -302,6 +295,14 @@ export function ReviewEditor({
       cleanup()
     }
   }, [text, key, root])
+  useEffect(() => {
+    if (!tab || !visible || !sourceView) return
+    return registerReveal(tabRevealKey(tab), target => {
+      const { range } = planReveal(sourceView.state.doc, target)
+      sourceView.dispatch({ selection: range, effects: EditorView.scrollIntoView(range.head, { y: 'center' }) })
+      sourceView.focus()
+    })
+  }, [tab, visible, sourceView])
   async function local() {
     if (!project || !d) return
     setBusy(true)
@@ -452,7 +453,7 @@ export function ReviewEditor({
       {!text && !error && <p>Loading immutable source…</p>}
       <div className={styles.body}>
         {doc.mode === 'diff' ? (
-          <ReviewDiff document={doc} visible={visible} />
+          <ReviewDiff project={project} document={doc} visible={visible} />
         ) : (
           <div ref={host} className={styles.surface} />
         )}

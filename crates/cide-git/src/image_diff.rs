@@ -123,11 +123,48 @@ pub fn file_diff(
     path: &str,
     side: DiffSide,
 ) -> Result<(FileDiff, Option<ImageDiffBytes>)> {
+    // Pin the surrounding trees too. The patch hash alone cannot tell that the
+    // declaration in another file has changed since this diff was drawn.
+    let versions = || {
+        let head = (side != DiffSide::Unstaged)
+            .then(|| repo.head().ok()?.peel_to_commit().ok().map(|c| c.id()))
+            .flatten();
+        let index = (side != DiffSide::Combined)
+            .then(|| {
+                let mut index = repo.index().ok()?;
+                index.read(false).ok()?;
+                index.write_tree().ok()
+            })
+            .flatten();
+        (head, index)
+    };
+    let before = versions();
     let request = diff::DiffRequest::new(side).renames(true);
     let raw = diff::file_diff(repo, path, request)?
+        .or_else(|| {
+            let baseline = match side {
+                DiffSide::Staged => return None,
+                DiffSide::Unstaged => repo
+                    .index()
+                    .ok()?
+                    .get_path(Path::new(path), 0)
+                    .map(|e| (e.id, e.mode)),
+                DiffSide::Combined => diff::head_tree(repo)
+                    .ok()??
+                    .get_path(Path::new(path))
+                    .ok()
+                    .map(|e| (e.id(), e.filemode() as u32)),
+            };
+            diff::unchanged_worktree(repo, path, baseline)
+        })
         .ok_or_else(|| cide_ipc::git::GitError::NoSuchChange { path: path.into() })?;
     let mut view = diff::view(repo, &raw, side);
     if !candidate(&raw) {
+        let after = versions();
+        if before == after {
+            view.head_oid = after.0.map(|oid| oid.to_string());
+            view.index_tree = after.1.map(|oid| oid.to_string());
+        }
         return Ok((view, None));
     }
 

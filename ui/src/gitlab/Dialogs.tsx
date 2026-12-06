@@ -9,11 +9,11 @@ import {
 import { OverlayCard } from '@/overlays/ModalShell'
 import { closeOverlay, useOverlayOpen } from '@/overlays/store'
 import { data, openReview, showInbox, showReviewInfo, useGitLab } from './store'
-import { gitlab, settings } from '@/ipc/client'
+import { gitlab, localReview, settings } from '@/ipc/client'
 import type { GitLabReviewHarness, Harness } from '@/ipc/generated'
 import { Drafts } from './Drafts'
-import { HARNESS_LABEL, startAgentReview } from './agentReview'
-import { defaultReviewPrompt, message } from './model'
+import { adoptAgentReview, HARNESS_LABEL, startAgentReview } from './agentReview'
+import { defaultReviewPrompt, promptForRepository, message } from './model'
 import { Markdown } from './Markdown'
 import { UserLink, Users } from './UserLink'
 import { Discussions } from './Discussions'
@@ -278,7 +278,8 @@ export function ReviewInfoDialog() {
  */
 export function LaunchReviewDialog() {
   const { launch, board } = useGitLab()
-  const d = launch ? data.get(launch) : undefined
+  const local = launch && typeof launch !== 'string' ? launch : null
+  const d = typeof launch === 'string' ? data.get(launch) : undefined
   const [harnesses, setHarnesses] = useState<GitLabReviewHarness[] | null>(
     null,
   )
@@ -296,7 +297,10 @@ export function LaunchReviewDialog() {
    * the board's preferences (or a new launch's MR) arrive — and never after, so a late refresh
    * cannot overwrite what the user wrote.
    */
-  const fallback = defaultReviewPrompt(board.preferences, d?.mr.web_url)
+  const slash = local?.remote?.indexOf('/') ?? -1
+  const fallback = local ? promptForRepository(board.preferences, local.remote && slash > 0
+    ? { host: local.remote.slice(0, slash), path: local.remote.slice(slash + 1) } : null)
+    : defaultReviewPrompt(board.preferences, d?.mr.web_url)
   const [prompt, setPrompt] = useState(fallback)
   const [touched, setTouched] = useState(false)
   useEffect(() => {
@@ -314,7 +318,7 @@ export function LaunchReviewDialog() {
     )
     void import('@/store/workspace').then(async ({ useWorkspace }) => {
       const { activeProjectIdOf } = await import('@/keys/target')
-      const project = activeProjectIdOf(useWorkspace.getState().boot)
+      const project = local?.project ?? activeProjectIdOf(useWorkspace.getState().boot)
       if (project) return settings.effective(project)
       return settings.get()
     }).then((settings) => {
@@ -324,7 +328,7 @@ export function LaunchReviewDialog() {
       alive = false
     }
   }, [])
-  if (!launch || !d) return null
+  if (!launch || (!d && !local)) return null
   const resolved: Harness | null = harness === 'default' ? consoleHarness : harness
   const chosen = harnesses?.find((h) => h.harness === resolved)
   async function submit() {
@@ -332,7 +336,11 @@ export function LaunchReviewDialog() {
     setBusy(true)
     setError('')
     try {
-      await startAgentReview(launch, resolved, prompt)
+      if (typeof launch === 'string') await startAgentReview(launch, resolved, prompt)
+      else {
+        const run = await localReview.launch(launch.project, launch.repo, resolved, prompt)
+        adoptAgentReview(`local:${launch.repo}`, launch.project, run, resolved)
+      }
       closeOverlay()
     } catch (e) {
       setError(message(e))
@@ -350,12 +358,12 @@ export function LaunchReviewDialog() {
         }}
       >
         <h2>
-          Review !{d.mr.iid} with an agent
+          {local ? 'Review working changes' : `Review !${d?.mr.iid} with an agent`}
         </h2>
         <p className={styles.muted}>
-          The agent reads the MR and the project at the MR&apos;s head, and
+          {local ? 'Review all staged, unstaged, and untracked changes in this repository. Findings appear as notes in Git and in the diff.' : <>The agent reads the MR and the project at the MR&apos;s head, and
           writes its findings as <strong>draft</strong> comments with a
-          severity. Nothing is posted to GitLab until you publish a draft.
+          severity. Nothing is posted to GitLab until you publish a draft.</>}
         </p>
         <label htmlFor="gitlab-review-harness">Harness</label>
         <select

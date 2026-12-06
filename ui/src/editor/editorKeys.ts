@@ -1,8 +1,7 @@
 /**
  * The editor's own key bindings, as data.
  *
- * Two arrays and no DOM. That is the whole reason this file exists rather than these bindings
- * living beside the code that installs them: `find.ts` imports `./EditorSurface.module.css` and
+ * These arrays can be loaded without a DOM. `find.ts` imports `./EditorSurface.module.css` and
  * `EditorSurface.tsx` imports React, so neither can be `require`d by a check script — and a
  * keymap that can only be asserted about with a regex over its source is a keymap whose chords
  * nobody has ever actually resolved. `check-editor.mjs` loads this module, folds both arrays
@@ -15,7 +14,7 @@
  * drifts is the one nobody opened.
  */
 import { copyLineDown, copyLineUp, moveLineDown, moveLineUp } from '@codemirror/commands'
-import { gotoLine, searchKeymap, selectNextOccurrence } from '@codemirror/search'
+import { findNext, gotoLine, searchKeymap, selectNextOccurrence } from '@codemirror/search'
 import type { KeyBinding } from '@codemirror/view'
 
 /**
@@ -114,8 +113,9 @@ export const lineEditKeymap: readonly KeyBinding[] = [
  *
  * # What stays, and why each one earns it
  *
- * `Mod-f` opens the bar, `F3`/`Shift-F3` walk the matches, `Escape` closes it and `Mod-Shift-l`
- * selects every match. `Mod-g` is find-next as well, and it stays even though `cide-core::keymap`
+ * `Mod-f` opens or focuses the bar. On macOS, ⌘F in the query field advances to the next match.
+ * `F3`/`Shift-F3` walk the matches, `Escape` closes the bar and `Mod-Shift-l` selects every
+ * match. `Mod-g` is find-next as well, and it stays even though `cide-core::keymap`
  * now binds `ctrl+g` to `navigate.line` and the window capture gate therefore eats it before
  * CodeMirror is offered it in an editor pane. That is not a dead entry: a user who takes Ctrl+G
  * back with one line of `keymap.json` gets find-next on it again, for free, because it was never
@@ -159,6 +159,16 @@ export const lineEditKeymap: readonly KeyBinding[] = [
  */
 export const searchBindings: readonly KeyBinding[] = [
   { key: 'Alt-j', run: selectNextOccurrence, preventDefault: true },
+  {
+    mac: 'Cmd-f',
+    scope: 'search-panel',
+    run(view) {
+      // From a panel button, let the stock Find command focus the query field.
+      if (!view.root.activeElement?.hasAttribute('main-field')) return false
+      findNext(view)
+      return true // Consume ⌘F even when the query has no matches.
+    },
+  },
   ...searchKeymap.filter(
     (binding) => binding.run !== gotoLine && binding.run !== selectNextOccurrence,
   ),

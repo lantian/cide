@@ -77,6 +77,7 @@ pub async fn diagnostics_get(app: tauri::AppHandle, project: ProjectId) -> Diagn
 /// The editor opened a file. Tells whichever server owns that language.
 #[tauri::command(rename_all = "camelCase")]
 pub fn diagnostics_did_open(
+    window: tauri::Window,
     registry: State<'_, DiagnosticsRegistry>,
     project: ProjectId,
     path: std::path::PathBuf,
@@ -86,7 +87,7 @@ pub fn diagnostics_did_open(
     let Some(diagnostics) = registry.get(project) else {
         return;
     };
-    diagnostics.document_opened(&path, version, text);
+    diagnostics.window_opened_document(window.label(), path, version, text);
 }
 
 /// The buffer changed. **Debounced on the frontend** — see the module docs.
@@ -130,6 +131,7 @@ pub fn diagnostics_did_save(
 
 #[tauri::command(rename_all = "camelCase")]
 pub fn diagnostics_did_close(
+    window: tauri::Window,
     registry: State<'_, DiagnosticsRegistry>,
     project: ProjectId,
     path: std::path::PathBuf,
@@ -137,7 +139,7 @@ pub fn diagnostics_did_close(
     let Some(diagnostics) = registry.get(project) else {
         return;
     };
-    diagnostics.document_closed(&path);
+    diagnostics.window_closed_document(window.label(), &path);
 }
 
 /// How long Quick documentation waits before saying so. [`DEFINITION_TIMEOUT`]'s reason, one

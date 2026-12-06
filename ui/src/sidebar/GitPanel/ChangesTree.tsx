@@ -108,6 +108,7 @@ import type { IconTheme } from '@/icons/iconFor'
 import styles from './ChangesTree.module.css'
 
 export interface ChangesTreeProps {
+  noteBadge?: ((row: Row) => React.ReactNode) | undefined
   rows: readonly Row[]
   /**
    * The whole tree, for the drag.
@@ -220,6 +221,7 @@ const ARIA_CHECKED: Record<CheckState, 'true' | 'false' | 'mixed'> = {
 }
 
 export function ChangesTree({
+  noteBadge,
   rows,
   view,
   selected,
@@ -805,7 +807,7 @@ export function ChangesTree({
             </span>
 
             {row.kind === 'file' ? (
-              <FileLabel row={row} iconTheme={iconTheme} match={speedSearch.spanFor(index)} />
+              <><FileLabel row={row} iconTheme={iconTheme} match={speedSearch.spanFor(index)} />{noteBadge?.(row)}</>
             ) : (
               <GroupLabel
                 row={row}

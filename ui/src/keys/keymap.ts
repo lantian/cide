@@ -34,6 +34,14 @@ export type Resolution =
   | { kind: 'prefix'; sequence: string }
   | { kind: 'run'; sequence: string; command: string; args: unknown }
 
+// Keep existing user bindings and removals scoped to editorFocused working in a
+// diff. Only these commands accept a diff code position in place of an editor caret.
+function applies(binding: KeyBinding, ctx: KeyContext): boolean {
+  const symbol = binding.command === 'navigate.definition' || binding.command === 'navigate.usages'
+    || binding.command === 'navigate.implementation'
+  return evaluateWhen(binding.when, symbol && ctx.diffCodeFocused ? { ...ctx, editorFocused: true } : ctx)
+}
+
 export interface Keymap {
   resolve(sequence: string, ctx: KeyContext): Resolution
   /** The key sequence bound to a command, canonically spelled, or `null`. */
@@ -120,7 +128,7 @@ export function buildKeymap(bindings: readonly KeyBinding[]): Keymap {
        * then resolve to nothing. Checking applicability first is what gets both right.
        */
       const following = continuations.get(sequence)
-      if (following?.some((b) => evaluateWhen(b.when, ctx))) {
+      if (following?.some((b) => applies(b, ctx))) {
         return { kind: 'prefix', sequence }
       }
 
@@ -130,7 +138,7 @@ export function buildKeymap(bindings: readonly KeyBinding[]): Keymap {
         // the one that will win", because later layers are appended after earlier ones.
         for (let i = candidates.length - 1; i >= 0; i--) {
           const binding = candidates[i] as NormalizedBinding
-          if (evaluateWhen(binding.when, ctx)) {
+          if (applies(binding, ctx)) {
             return {
               kind: 'run',
               sequence,

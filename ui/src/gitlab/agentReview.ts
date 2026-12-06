@@ -85,6 +85,7 @@ export function adoptAgentReview(
   project: ProjectId,
   run: RunId,
   harness: Harness,
+  openAutomatically = true,
 ): void {
   const entry: AgentReview = {
     project,
@@ -92,7 +93,7 @@ export function adoptAgentReview(
     harness,
     state: 'queued',
     detail: 'Waiting for a run slot…',
-    tabOpened: false,
+    tabOpened: !openAutomatically,
   }
   agentReviews.set(review, entry)
   touch()
@@ -119,6 +120,7 @@ function update(entry: AgentReview, patch: Partial<AgentReview>) {
 
 async function follow(review: string, entry: AgentReview) {
   // Stops when another review of this MR replaces this one, or when the run is over.
+  const findings = review.startsWith('local:') ? 'Git notes' : 'Drafts'
   while (agentReviews.get(review) === entry) {
     let row
     try {
@@ -145,7 +147,7 @@ async function follow(review: string, entry: AgentReview) {
             state: 'finished',
             detail:
               state.code === 0
-                ? 'Finished. Its findings are in Drafts.'
+                ? `Finished. Its findings are in ${findings}.`
                 : `Ended with exit ${state.code}.`,
           })
           return
@@ -171,7 +173,7 @@ async function follow(review: string, entry: AgentReview) {
           // Keep following: a Discuss message starts another turn in this same run.
           update(entry, {
             state: 'idle',
-            detail: 'Done. Its findings are in Drafts; Discuss a draft to ask about it.',
+            detail: `Done. Its findings are in ${findings}.`,
           })
           break
         case 'awaitingPermission':

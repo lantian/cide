@@ -7,8 +7,10 @@
  * and **never** part of its body. Publishing posts the body alone, exactly as shown.
  */
 import { useMemo, useState } from 'react'
+import { localReview } from '@/ipc/client'
+import { invalidate, type LocalTarget } from '@/gitReview/store'
 import { closeOverlay } from '@/overlays/store'
-import type { GitLabDraft, GitLabPublished, GitLabSeverity } from '@/ipc/generated'
+import type { GitLabDraft, GitLabPublished, GitLabSeverity, LocalReviewLocation } from '@/ipc/generated'
 import { Markdown } from './Markdown'
 import { Button } from '@/kit/components/Button'
 import { DiscussBox, DraftReplies } from './DraftDiscussion'
@@ -94,7 +96,9 @@ export function DraftCard({
   inline = false,
   selected,
   onSelect,
+  local,
 }: {
+  local?: (LocalTarget & { location?: LocalReviewLocation | undefined; outdated?: boolean; reveal?: (() => Promise<void>) | undefined }) | undefined
   review: string
   draft: GitLabDraft
   inline?: boolean
@@ -110,11 +114,12 @@ export function DraftCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const current = data.get(review)
-  const outdated =
-    current !== undefined && draft.headSha !== current.version.head_commit_sha
+  const outdated = local?.outdated ?? (
+    current !== undefined && draft.headSha !== current.version.head_commit_sha)
+  const location = local?.location ?? draft
   const where =
-    draft.path && draft.line
-      ? `${draft.path}:${draft.line}${draft.side === 'old' ? ' (old)' : ''}`
+    location.path && location.line
+      ? `${location.path}:${location.line}${location.side === 'old' ? ' (old)' : ''}`
       : 'General comment'
   async function act(work: () => Promise<string | void>) {
     setBusy(true)
@@ -133,7 +138,7 @@ export function DraftCard({
       className={styles.draft}
       data-inline={inline}
       data-severity={draft.severity}
-      aria-label={`${LABEL[draft.severity]} draft comment, not published`}
+      aria-label={local ? 'Local review note' : `${LABEL[draft.severity]} draft comment, not published`}
     >
       <header className={styles.threadHeader}>
         <span className={styles.draftTitle}>
@@ -145,8 +150,8 @@ export function DraftCard({
               onChange={(e) => onSelect(e.target.checked)}
             />
           )}
-          <SeverityBadge severity={draft.severity} />
-          <strong>Draft · not published</strong>
+          {(!local || discussable) && <SeverityBadge severity={draft.severity} />}
+          <strong>{local ? 'Local note' : 'Draft · not published'}</strong>
           <span className={styles.muted}>{draft.author.label}</span>
           {outdated && <span className={styles.muted}>· Outdated</span>}
         </span>
@@ -154,8 +159,12 @@ export function DraftCard({
       {!inline && (
         <button
           className={styles.draftWhere}
-          disabled={!draft.path}
+          disabled={local ? !local.reveal : !draft.path}
           onClick={() => {
+            if (local) {
+              if (local.reveal) void act(local.reveal)
+              return
+            }
             const change = current?.version.diffs?.find(
               (c) => c.new_path === draft.path || c.old_path === draft.path,
             )
@@ -189,19 +198,18 @@ export function DraftCard({
           onSubmit={(e) => {
             e.preventDefault()
             void act(async () => {
-              await api({
-                kind: 'draftEdit',
-                review,
-                draft: draft.id,
-                body,
-                severity,
-              })
-              await refreshDrafts(review)
+              if (local) {
+                await localReview.note(local.project, local.repo, { kind: 'edit', id: draft.id, body })
+                invalidate(local.project, local.repo)
+              } else {
+                await api({ kind: 'draftEdit', review, draft: draft.id, body, severity })
+                await refreshDrafts(review)
+              }
               setEditing(false)
             })
           }}
         >
-          <select
+          {!local && <select
             aria-label="Severity"
             value={severity}
             onChange={(e) => setSeverity(e.target.value as GitLabSeverity)}
@@ -211,7 +219,7 @@ export function DraftCard({
                 {LABEL[s]}
               </option>
             ))}
-          </select>
+          </select>}
           <textarea
             className={styles.comment}
             aria-label="Draft comment"
@@ -221,7 +229,7 @@ export function DraftCard({
           />
           <div className={styles.row}>
             <Button type="submit" size="sm" variant="primary" disabled={busy || !body.trim()}>
-              Save draft
+              {local ? 'Save note' : 'Save draft'}
             </Button>
             <Button
               size="sm"
@@ -244,7 +252,7 @@ export function DraftCard({
       <DraftReplies review={review} draft={draft} />
       {!editing && (
         <div className={styles.row}>
-          <Button
+          {!local && <Button
             size="sm"
             icon="arrow-up-right"
             busy={busy}
@@ -252,7 +260,7 @@ export function DraftCard({
             onClick={() => void act(() => publish(review, [draft.id]))}
           >
             Publish
-          </Button>
+          </Button>}
           <Button
             size="sm"
             variant="quiet"
@@ -287,17 +295,22 @@ export function DraftCard({
             disabled={busy}
             onClick={() =>
               void act(async () => {
-                await api({ kind: 'draftDiscard', review, drafts: [draft.id] })
-                await refreshDrafts(review)
+                if (local) {
+                  await localReview.note(local.project, local.repo, { kind: 'remove', id: draft.id })
+                  invalidate(local.project, local.repo)
+                } else {
+                  await api({ kind: 'draftDiscard', review, drafts: [draft.id] })
+                  await refreshDrafts(review)
+                }
               })
             }
           >
-            Discard
+            {local ? 'Remove' : 'Discard'}
           </Button>
         </div>
       )}
       {discussing && !editing && (
-        <DiscussBox review={review} draft={draft} onDone={() => setDiscussing(false)} />
+        <DiscussBox local={local} review={review} draft={draft} onDone={() => setDiscussing(false)} />
       )}
       {error && (
         <div role="alert" className={styles.error}>

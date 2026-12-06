@@ -28,10 +28,10 @@ struct Document {
 }
 
 fn document_key(tab: &Tab) -> Option<Cow<'_, Path>> {
+    if let Some((path, _)) = tab.kind.file_document() {
+        return Some(Cow::Borrowed(path));
+    }
     match &tab.kind {
-        TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } => {
-            Some(Cow::Borrowed(path))
-        }
         TabKind::Untitled { .. }
             if tab
                 .tree
@@ -79,8 +79,9 @@ impl Comparisons {
         for (path, mut doc) in previous {
             let next = tabs.iter().find_map(|t| {
                 let candidate = document_key(t)?;
-                (candidate.as_ref() == path || doc.tabs.contains(&t.id))
-                    .then(|| candidate.into_owned())
+                (candidate.as_ref() == path
+                    || (doc.tabs.contains(&t.id) && !matches!(t.kind, TabKind::Diff { .. })))
+                .then(|| candidate.into_owned())
             });
             if let Some(path) = next {
                 doc.tabs = tabs
@@ -149,7 +150,7 @@ fn open_comparison(
     let dirty = workspace::project(ws, project)?
         .tabs
         .iter()
-        .any(|t| matches!(&t.kind, TabKind::File { path: p, dirty: true } if p == &path));
+        .any(|t| t.kind.file_document() == Some((&path, true)));
     let kind = TabKind::ClipboardDiff {
         path: path.clone(),
         snapshot_id: snapshot_id.clone(),

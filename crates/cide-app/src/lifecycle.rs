@@ -266,6 +266,8 @@ fn run_teardown(app: &AppHandle) {
     // recover from, so it happens before anything that can block: if a language server or a
     // stubborn child hangs the rest of this function, the layout is already on disk.
     notice::say("Saving your workspace…");
+    #[cfg(target_os = "macos")]
+    crate::windows::macos::save(app);
     match app.try_state::<WorkspaceState>() {
         Some(state) => state.write_now(),
         // `try_state` rather than `state`, which panics. Reaching here means shutdown ran
@@ -321,6 +323,9 @@ fn run_teardown(app: &AppHandle) {
     // After the durable writes, not first as it was: cancelling review workspaces and stopping
     // their language servers is housekeeping, and it can take seconds the writes above cannot
     // spare on a shutdown's budget.
+    if let Some(nav) = app.try_state::<crate::cmd::diff_navigation::Navigation>() {
+        nav.clear();
+    }
     if let Some(gitlab) = app.try_state::<crate::cmd::gitlab::GitLabState>() {
         gitlab.shutdown(app);
     }

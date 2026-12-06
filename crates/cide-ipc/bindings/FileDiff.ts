@@ -9,6 +9,10 @@ import type { ImageDiff } from "./ImageDiff";
  */
 export type FileDiff = { 
 /**
+ * Immutable navigation coordinates for the comparison, captured alongside the patch.
+ */
+headOid?: string, indexTree?: string, 
+/**
  * Omitted for text and non-image binary diffs.
  */
 images?: ImageDiff, path: string, oldPath: string | null, side: DiffSide, status: FileState, binary: boolean, 
@@ -31,8 +35,8 @@ rev: string,
  */
 partialOk: boolean, 
 /**
- * The old side's full text, lossily UTF-8 decoded, for whole-file rendering. `None`
- * when the side does not exist (an addition), when the file is binary, a submodule or
+ * The old side's full UTF-8 text, for whole-file rendering. `None`
+ * when the side does not exist (an addition), when the text is not UTF-8, the file is binary, a submodule or
  * a typechange, or when a side exceeded the byte cap (`texts_omitted` tells those
  * apart). Display-only: staging and selections never read it — `hunks` and `rev` stay
  * the authoritative patch, at git's default three context lines, because that is the

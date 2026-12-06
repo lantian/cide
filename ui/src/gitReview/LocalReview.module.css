@@ -1,0 +1,9 @@
+.inline, .composer, .list {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  font-family: var(--font-ui);
+  color: var(--text);
+}
+.composer > div { display: flex; gap: var(--sp-2); }
+.list { display: flex; flex-direction: column; min-height: 0; overflow: auto; }

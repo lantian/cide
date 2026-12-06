@@ -453,6 +453,7 @@ impl GitLab {
             .execute(GitLabRequest::Checkout {
                 review: review.into(),
                 sha: head.into(),
+                base: None,
             })?
             .data["root"]
             .as_str()
@@ -1015,11 +1016,16 @@ impl GitLab {
                 params.push(("ref", sha));
                 raw = true;
             }
-            Checkout { sha, .. } => {
+            Checkout {
+                sha, base: target, ..
+            } => {
                 let mr = self.get(&c, &base)?;
-                let source = mr["source_project_id"]
-                    .as_u64()
-                    .ok_or("MR source project has been removed")?;
+                let field = if target == Some(true) {
+                    "target_project_id"
+                } else {
+                    "source_project_id"
+                };
+                let source = mr[field].as_u64().ok_or("MR repository has been removed")?;
                 let source_project = self.get(&c, &format!("projects/{source}"))?;
                 let url = string(&source_project, "http_url_to_repo")?;
                 host_url(&url)?;

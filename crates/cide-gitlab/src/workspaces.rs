@@ -370,7 +370,7 @@ impl Workspaces {
             .ok_or("Prepare the review source workspace first")?;
         // Read the immutable tree blob, never a symlink in the checkout.
         let repo = git(Repository::open(&entry.root))?;
-        let tree = git(git(repo.head())?.peel_to_tree())?;
+        let tree = git(git(repo.find_commit(git(Oid::from_str(sha))?))?.tree())?;
         let object = git(tree.get_path(Path::new(path)))?;
         if object.filemode() == 0o120000 {
             return Err("This source entry is a symbolic link".into());

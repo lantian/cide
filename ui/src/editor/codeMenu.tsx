@@ -70,6 +70,7 @@ import { copyUnavailable, pasteUnavailable, readClipboard, writeClipboard } from
 // would be a second answer to "is this file annotated" for the same buffer.
 import { toggleBlame } from './blameStore'
 import { levelFor, setLevel } from './highlightLevel'
+import { diffTargetAt } from '@/panes/diffCommandTarget'
 import { goToDefinition } from './goToDefinition'
 import { showDocumentation } from './quickDocumentation'
 import { focusedFormat } from './caretTrack'
@@ -227,7 +228,7 @@ export function useCodeMenu({
       live.focus()
       return true
     },
-    items: (): readonly MenuEntry[] => {
+    items: (at): readonly MenuEntry[] => {
       const live = view()
       if (live === null) return []
       const sel = selection(live)
@@ -255,7 +256,7 @@ export function useCodeMenu({
        */
       const needsSelection = hasSelection ? undefined : 'Select some text first'
 
-      return [
+      const entries: MenuEntry[] = [
         ...(project && path.startsWith('/') && canCompareClipboard(path) ? [{
           id: 'compareClipboard', label: 'Compare to Clipboard',
           run: () => { void compareToClipboard(project, path) },
@@ -765,6 +766,13 @@ export function useCodeMenu({
                   })),
         },
       ]
+      const diff = diffTargetAt(live.dom)
+      if (!diff) return entries
+      return entries.flatMap(entry => {
+        if (entry.kind === 'separator') return [entry]
+        if (entry.id === 'goToDefinition') return [...diff.items(at)]
+        return entry.id === 'findUsages' ? [] : [entry]
+      })
     },
   })
 }

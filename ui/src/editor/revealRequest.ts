@@ -85,6 +85,15 @@ export interface RevealTarget {
   readonly align?: 'center'
 }
 
+/** A tab may share its path with a clipboard comparison. Only its own visible
+ * receiver may consume a jump originating in a diff. */
+const TAB_PREFIX = 'tab\0'
+export function tabRevealKey(tab: string): string { return TAB_PREFIX + tab }
+
+export function revealSourceTab(at: { tab: string; line: number; column: number; endColumn: number }): void {
+  requestReveal(tabRevealKey(at.tab), { ...at, focus: true, align: 'center' })
+}
+
 /** Applies a reveal to one live editor. `EditorSurface` registers one per mounted buffer. */
 export type RevealReceiver = (target: RevealTarget) => void
 
@@ -157,8 +166,15 @@ function takeParked(path: string, now: number): Parked | null {
   const queued = parked.get(path)
   if (queued === undefined) return null
   parked.delete(path)
-  if (now - queued.at > REVEAL_TTL_MS) return null
+  if (!fresh(path, queued, now)) return null
   return queued
+}
+
+// A tab id names this instance for its lifetime, even if a remote blob takes
+// longer to load. Reopening its path creates a different id. PENDING_LIMIT
+// still bounds requests for tabs that close before their editor mounts.
+function fresh(path: string, queued: Parked, now: number): boolean {
+  return path.startsWith(TAB_PREFIX) || now - queued.at <= REVEAL_TTL_MS
 }
 
 /**
@@ -238,7 +254,7 @@ export function registerReveal(path: string, receive: RevealReceiver): () => voi
 export function pendingReveals(now: number = Date.now()): string[] {
   const paths: string[] = []
   for (const [path, queued] of parked) {
-    if (now - queued.at <= REVEAL_TTL_MS) paths.push(path)
+    if (fresh(path, queued, now)) paths.push(path)
   }
   return paths
 }

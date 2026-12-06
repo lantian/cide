@@ -1403,6 +1403,10 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
    */
   const compareWorkingTree = useCallback(
     (repo: RepoId, oid: string) => {
+      if (path !== null) {
+        openRevisionFile(repo, { kind: 'workingTree' }, { kind: 'commit', oid }, path, null, 2)
+        return
+      }
       setSelection({ primary: oid, secondary: null, swapped: false })
       setSelectedRepo(repo)
       setSecondaryRepo(null)
@@ -1417,7 +1421,7 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
         })
         .catch(() => {})
     },
-    [project],
+    [project, path, openRevisionFile],
   )
 
   /**

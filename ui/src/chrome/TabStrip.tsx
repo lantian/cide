@@ -734,12 +734,13 @@ function viewFor(kind: TabKind, console: ConsoleName): TabView {
           </>
         ),
         closable: true,
-        dirty: false,
+        dirty: kind.document?.dirty ?? false,
         hint: `${kind.spec.oldPath} → ${kind.spec.newPath}`,
         audit: 'fileTab',
       }
     }
 
+    case 'diffSource':
     case 'revision': {
       // A file as one commit left it. Borrows the file shape and its badge from the path, for the
       // same reason the diff tab does: `log.rs @ a1b2c3d` should sit next to `log.rs` under the
@@ -762,7 +763,7 @@ function viewFor(kind: TabKind, console: ConsoleName): TabView {
         ),
         closable: true,
         dirty: false,
-        hint: `${kind.path} at ${kind.rev}`,
+        hint: kind.kind === 'revision' ? `${kind.path} at ${kind.rev}` : kind.path,
         audit: 'fileTab',
       }
     }

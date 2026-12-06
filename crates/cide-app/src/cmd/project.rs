@@ -2514,6 +2514,7 @@ mod tests {
 
     fn git_diff(repo: RepoId, path: &str, side: DiffSide) -> TabKind {
         TabKind::Diff {
+            document: None,
             spec: DiffSpec {
                 title: "d".into(),
                 old_path: PathBuf::from(path),
@@ -2583,6 +2584,7 @@ mod tests {
         // And a diff Claude is blocked on never matches anything — it is never a record in the
         // first place (`closed_tabs::push` refuses it), and nothing here should make it one.
         let mcp = TabKind::Diff {
+            document: None,
             spec: DiffSpec {
                 title: "d".into(),
                 old_path: PathBuf::from("a"),

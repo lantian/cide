@@ -377,6 +377,11 @@ impl WorkspaceState {
         {
             comparisons.reconcile(&guard);
         }
+        if let Some(app) = self.app.get()
+            && let Some(nav) = app.try_state::<crate::cmd::diff_navigation::Navigation>()
+        {
+            nav.reconcile(&guard);
+        }
         let snapshot = guard.clone();
         drop(guard);
         if let Some(app) = self.app.get() {

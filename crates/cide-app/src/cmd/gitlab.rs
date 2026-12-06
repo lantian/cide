@@ -99,7 +99,7 @@ pub async fn gitlab_request(
         }
     }
     let operations = state.operations.clone();
-    let checkout = if let GitLabRequest::Checkout { review, sha } = &request {
+    let checkout = if let GitLabRequest::Checkout { review, sha, .. } = &request {
         Some((review.clone(), sha.clone()))
     } else {
         None
@@ -354,7 +354,7 @@ fn open_review_tab(
         .iter()
         .find_map(|tab| {
             matches!(&tab.kind, TabKind::Diff { spec, .. }
-                if matches!(&spec.origin, DiffOrigin::GitLab { document: d } if d == document))
+                if matches!(&spec.origin, DiffOrigin::GitLab { document: d } if same_document(d, document)))
             .then_some(tab.id)
         });
     if let Some(tab) = existing {
@@ -380,6 +380,7 @@ fn open_review_tab(
         workspace,
         project,
         TabKind::Diff {
+            document: None,
             spec: DiffSpec {
                 title: title.clone(),
                 old_path: document.old_path.clone().into(),
@@ -392,6 +393,20 @@ fn open_review_tab(
         },
         super::file::diff_pane(title),
     )
+}
+
+fn same_document(
+    a: &cide_ipc::gitlab::GitLabDocument,
+    b: &cide_ipc::gitlab::GitLabDocument,
+) -> bool {
+    use cide_ipc::gitlab::GitLabDocumentMode;
+    a.review == b.review
+        && a.mode == b.mode
+        && match a.mode {
+            GitLabDocumentMode::Diff => a == b,
+            GitLabDocumentMode::Source => a.head_sha == b.head_sha && a.path == b.path,
+            GitLabDocumentMode::Base => a.base_sha == b.base_sha && a.old_path == b.old_path,
+        }
 }
 
 fn close_review_tabs(
@@ -458,6 +473,19 @@ mod review_tab_tests {
         )
         .unwrap();
         assert_ne!(source, diff);
+        assert_eq!(
+            source,
+            open_review_tab(
+                &mut workspace,
+                project,
+                &GitLabDocument {
+                    mode: GitLabDocumentMode::Source,
+                    old_path: "before-rename.go".into(),
+                    ..doc.clone()
+                }
+            )
+            .unwrap()
+        );
         let later = open_review_tab(
             &mut workspace,
             project,
@@ -610,8 +638,6 @@ async fn plan_review(
     let operations = state.operations.clone();
     let worker = service.clone();
     let spec = tauri::async_runtime::spawn_blocking(move || {
-        let brief_for = cide_agents::harness::for_kind(harness)
-            .ok_or_else(|| format!("This build cannot run {harness:?}"))?;
         let mr = worker.detail(&review)?;
         let version = worker.latest_version(&review)?;
         let head = match &opening {
@@ -656,36 +682,14 @@ async fn plan_review(
                 )
             }
         };
-        let config = cide_agents::load_project(&root).config.agents;
-        Ok::<_, String>(crate::agents::DispatchSpec {
-            planning_policy: cide_ipc::PlanningPolicy::Skip,
-            planning: None,
+        crate::mr_review::dispatch_spec(
+            &root,
             project,
-            agent: cide_ipc::AgentId(crate::mr_review::REVIEW_AGENT.into()),
-            agent_label: format!("Review !{}", mr["iid"]),
             harness,
-            task: None,
-            task_title: None,
-            change: None,
             prompt,
-            // Several MRs may be reviewed at once; the project's own cap still holds them all.
-            agent_limit: 4,
-            project_limit: config.max_concurrent,
-            checkout: None,
-            // Resolved at its fork, like every run before pools were stamped at dispatch: a
-            // review names no pool override of its own. `stamp_and_choose` stamps an empty one.
-            pool: Vec::new(),
-            // A review reports to nobody's conversation: its findings are drafts, its tab is
-            // where it is watched, and the product owner has no verdict to give on it.
-            notify: cide_ipc::RunNotify::Silent,
-            purpose: crate::agents::RunPurpose::MrReview {
-                review: review.clone(),
-                cwd: checkout,
-                brief: cide_agents::review::review_brief(brief_for),
-                tools: crate::mr_review::claude_allowed_tools(),
-                harness,
-            },
-        })
+            format!("Review !{}", mr["iid"]),
+            crate::mr_review::Target::MergeRequest { review, checkout },
+        )
     })
     .await
     .map_err(|_| "GitLab worker did not finish")??;
@@ -802,7 +806,7 @@ pub async fn gitlab_draft_discuss(
 /// What the reviewer is told when the user discusses one of its drafts. **One line** — typed
 /// into a TUI, where every newline is an Enter — so the user's text is flattened and clipped
 /// here, and the whole of it is in `cide_mr_drafts`, which the line points at.
-fn discuss_line(
+pub(super) fn discuss_line(
     draft: &cide_ipc::gitlab::GitLabDraft,
     body: &str,
     harness: cide_ipc::Harness,

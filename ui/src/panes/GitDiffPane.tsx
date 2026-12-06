@@ -40,9 +40,12 @@
  * each side offers only the operation it is valid for, and switching sides clears the
  * selection rather than carrying it across.
  */
+import { gitDocuments, type DiffDocuments } from './diffNavigationModel'
 import {
   Fragment,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -120,22 +123,32 @@ import {
   type ColumnRow,
   type DisplaySegment,
 } from './diffRows'
+import { centerDiffRow, centerVirtualRow, editorRowTops } from './diffEditorGeometry'
+import { useDiffFile, type DiffFileTarget } from './useDiffFile'
+import { IconButton } from '@/kit/components/Button'
 import { connectorShapes } from './diffConnector'
 import { insertMarkers, mapScroll, rowSpans, type SyncGeometry } from './diffSync'
 import { lineTokens, type DiffTokens } from './diffTokens'
 import {
   NO_CURSOR,
   claimChangeNav,
+  focusedChangeNav,
   stepIndex,
   type ChangeNav,
   type ChangeNavSlot,
 } from './changeNav'
 import { diffTabOnScreen, revisionTabOnScreen, sameSide } from './diffTabs'
 import { Icon } from '@/icons/Icon'
+import { useLocalAnnotations } from '@/gitReview/LocalReview'
+import { clearReveal } from '@/gitReview/store'
+import { DiffOverview, type OverviewStop } from './DiffOverview'
+import { useDiffFind, markedLine } from './diffFind'
 import { GitImageDiffView, imageSideLabels } from './GitImageDiffView'
 import type { ImageDiff } from '@/ipc/generated'
 
 import styles from './GitDiffPane.module.css'
+
+const DiffCodeNavigation = lazy(() => import('./DiffCodeNavigation'))
 
 /*
  * Announced at import time: the git panel refuses to open a diff tab in a build whose shell
@@ -289,6 +302,7 @@ const SIDES: ReadonlyArray<{ side: DiffSide; label: string; title: string }> = [
  * stage into" — and widening `FileDiff` on the wire would put two meaningless fields on every
  * revision diff, which is exactly what `RevisionDiff`'s own doc comment refuses.
  */
+const EditableDiffRows = lazy(() => import('./editableDiffRows').then(m => ({ default: m.EditableDiffRows })))
 export interface DrawnDiff {
   readonly images?: ImageDiff | undefined
   readonly path: string
@@ -309,6 +323,18 @@ export interface DrawnDiff {
 
 /** What both arms carry. Everything here is about *painting* the diff. */
 interface GitDiffViewCommon {
+  fileTarget?: DiffFileTarget | undefined
+  navigationProject?: string | undefined
+  documents?: DiffDocuments | null | undefined
+  /** Content anchored immediately below a source line, outside the code row's grid. */
+  renderAfterLine?: ((oldLine: number | null, newLine: number | null, side: 'old' | 'new' | 'both') => ReactNode) | undefined
+  /** Review integrations can attach an inline comment to either side of a displayed row. */
+  onReviewLine?: ((side: 'old' | 'new', line: number) => void) | undefined
+  reviewLine?: { side: 'old' | 'new'; line: number } | undefined
+  reviewFocus?: { id: string; side: 'old' | 'new'; line: number } | undefined
+  reviewLocations?: ReadonlySet<string> | undefined
+  reviewControls?: ReactNode
+
   /** `null` while the fetch is in flight or after it failed; the chrome still renders. */
   diff: DrawnDiff | null
   /** Shown in the header before the first diff arrives. */
@@ -450,11 +476,6 @@ export interface GitDiffStagingProps extends GitDiffViewCommon {
  * the question does not apply, which a total function cannot say.
  */
 export interface GitDiffReadOnlyProps extends GitDiffViewCommon {
-  /** Content anchored immediately below a source line, outside the code row's grid. */
-  renderAfterLine?: ((oldLine: number | null, newLine: number | null, side: 'old' | 'new' | 'both') => ReactNode) | undefined
-  /** Review integrations can attach an inline comment to either side of a displayed row. */
-  onReviewLine?: ((side: 'old' | 'new', line: number) => void) | undefined
-  reviewLine?: { side: 'old' | 'new'; line: number } | undefined
   readOnly: true
   diff: RevisionDiff | null
   /**
@@ -494,8 +515,10 @@ const NO_GAPS: ReadonlySet<number> = new Set<number>()
  * optional-handlers shape this union exists to avoid.
  */
 export function GitDiffView(props: GitDiffViewProps): ReactNode {
+  const file = useDiffFile(props.fileTarget, props.diff, props.visible ?? true)
+  const diff = file.drawn
+  const editing = file.view
   const {
-    diff,
     path,
     collapsed,
     busy,
@@ -530,14 +553,14 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
    * exactly as long as a fetch is in flight, and for ever on a diff whose blame was refused.
    */
   const blameOn = props.blame !== undefined
-  const blame = props.blame ?? null
+  const blame = file.unsaved ? null : props.blame ?? null
   // Beside `blame` rather than in the destructure above, because the two are the same kind of
   // thing: an optional the view draws when it is there and ignores when it is not.
   const tokens = props.tokens ?? null
   const onCurrentChange = props.onCurrentChange
   const visible = props.visible ?? true
   const painted =
-    staging === null || staging.diff === null
+    file.unsaved || staging === null || staging.diff === null
       ? new Set<string>()
       : highlightedKeys(staging.marks, staging.diff)
 
@@ -639,6 +662,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     images === null &&
     staging !== null &&
     staging.diff !== null &&
+    !file.unsaved &&
     staging.diff.partialOk &&
     (diff?.hunks.length ?? 0) > 0
 
@@ -650,10 +674,10 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
    */
   const whole = useMemo(
     () =>
-      diff === null || diff.images !== undefined || diff.hunks.length === 0
+      diff === null || diff.images !== undefined || (!editing && diff.hunks.length === 0)
         ? null
         : wholeFileSegments(diff.hunks, diff.newText),
-    [diff],
+    [diff, editing],
   )
   const totalLines = useMemo(
     () => (diff?.newText == null || diff.images !== undefined ? 0 : splitLines(diff.newText).length),
@@ -688,7 +712,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
    * construction rather than by a filter somebody has to remember to apply.
    */
   const model = useMemo(() => {
-    if (diff === null || diff.images !== undefined || diff.hunks.length === 0) return null
+    if (diff === null || diff.images !== undefined || (!editing && diff.hunks.length === 0)) return null
     return segments === null
       ? columnRows(hunkSegments(diff.hunks), { bars: true, collapsed })
       /*
@@ -706,7 +730,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
        * with the per-line boxes — see `hunkBar`.
        */
       : columnRows(segments, { bars: false })
-  }, [diff, segments, collapsed, selectable])
+  }, [diff, segments, collapsed, selectable, editing])
   /** The same table, when it is what the split layout is drawing from. Rendering is unchanged. */
   const split = layout === 'split' ? model : null
 
@@ -717,7 +741,45 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
    * `columnRows`' comment claims for the existing three: the two columns and `diffSync` cannot
    * disagree about where a run begins, and now neither can the iterator.
    */
+  const source = useMemo(() => whole ?? hunkSegments(diff?.hunks ?? []), [whole, diff])
+  const folds = useMemo(() => new Set(segments?.flatMap(s => s.kind === 'fold' ? [s.gap] : [])), [segments])
+  function showSourceLine(side: 'old' | 'new', line: number): boolean {
+    if (segments) {
+      for (const segment of segments) {
+        if (segment.kind !== 'fold') continue
+        const first = side === 'old' ? segment.firstOld : segment.firstNew
+        if (line >= first && line < first + segment.count) {
+          onExpandGap?.(segment.gap)
+          return !!onExpandGap
+        }
+      }
+      return true
+    }
+    const hunk = diff?.hunks.find(h => h.lines.some(row =>
+      (side === 'old' ? row.oldLineno : row.newLineno) === line))
+    if (!hunk) return false
+    if (collapsed.has(hunk.index)) onCollapse(hunk.index)
+    return true
+  }
+  const find = useDiffFind(root, source, whole !== null, collapsed, onCollapse, onExpandGap, folds, visible, split !== null)
   const anchors = useMemo(() => (model === null ? [] : changeAnchors(model)), [model])
+  const [overviewTarget, setOverviewTarget] = useState<OverviewStop | null>(null)
+  useEffect(() => {
+    if (!overviewTarget || !root) return
+    const stop = overviewTarget
+    const index = anchors.findIndex(a => a.first.hunk === stop.hunk && a.first.at === stop.at)
+    if (index < 0) return
+    onCurrentChange?.(index)
+    const frame = requestAnimationFrame(() => {
+      centerDiffRow(root, `[data-at="${stop.hunk}:${stop.at}"]`)
+      setOverviewTarget(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [overviewTarget, anchors, onCurrentChange, root])
+  const revealOverview = (stop: OverviewStop) => {
+    if (collapsed.has(stop.hunk) && whole === null) onCollapse(stop.hunk)
+    setOverviewTarget(stop)
+  }
   // Clamped on read rather than written back during render: the wiring owns the number, and a
   // diff that shrank under an open pane must not make this component set state while rendering.
   const currentChange =
@@ -762,6 +824,21 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
   const [connector, setConnector] = useState<SVGSVGElement | null>(null)
   const [leftCol, setLeftCol] = useState<HTMLElement | null>(null)
   const [rightCol, setRightCol] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!editing || !visible) return
+    const scroller = editing.scrollDOM
+    scroller.dataset.audit = 'gitDiffScroller'
+    if (layout === 'split') {
+      scroller.dataset.side = 'new'
+      setRightCol(scroller)
+    }
+    editing.requestMeasure()
+    return () => {
+      delete scroller.dataset.audit
+      delete scroller.dataset.side
+      setRightCol(col => col === scroller ? null : col)
+    }
+  }, [editing, visible, layout])
   const echoes = useRef<Set<'left' | 'right'>>(new Set())
   const syncKey = useRef({})
   useEffect(() => {
@@ -773,6 +850,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
 
     /** Pixel top of every row (markers skipped — they are height 0), plus an end sentinel. */
     const rowTops = (column: HTMLElement): number[] | null => {
+      if (editing && editing.scrollDOM === column) return editorRowTops(editing, split.right)
       const content = column.firstElementChild
       if (!(content instanceof HTMLElement)) return null
       const tops: number[] = []
@@ -817,7 +895,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
         ? null
         : new ResizeObserver(() => whenResizeSettles(key, measure))
     const leftContent = leftCol.firstElementChild
-    const rightContent = rightCol.firstElementChild
+    const rightContent = editing?.contentDOM ?? rightCol.firstElementChild
     if (observer !== null && leftContent !== null) observer.observe(leftContent)
     if (observer !== null && rightContent !== null) observer.observe(rightContent)
 
@@ -845,7 +923,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       cancelResizeSettle(key)
       echoSet.clear()
     }
-  }, [leftCol, rightCol, split, blame])
+  }, [leftCol, rightCol, split, blame, editing])
 
   /*
    * Drawing the connector's ribbons. (M25)
@@ -868,6 +946,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     let last = ''
 
     const topsOf = (column: HTMLElement): number[] | null => {
+      if (editing && editing.scrollDOM === column) return editorRowTops(editing, split.right)
       const content = column.firstElementChild
       if (!(content instanceof HTMLElement)) return null
       const tops: number[] = []
@@ -938,6 +1017,14 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       const markup = shapes
         .map((shape) => `<path d="${shape.d}" class="${styles.ribbon ?? ''}" data-tone="${shape.kind}"/>`)
         .join('')
+      if (editing) {
+        for (const button of connector.parentElement!.querySelectorAll<HTMLButtonElement>('[data-restore-run]')) {
+          const run = runs[Number(button.dataset.restoreRun)]!
+          const top = ((leftTops[run.leftFrom]! - leftCol.scrollTop) + (rightTops[run.rightFrom]! - rightCol.scrollTop)) / 2
+          button.hidden = top < 0 || top >= height
+          if (!button.hidden) button.style.top = `${top}px`
+        }
+      }
       if (markup === last) return
       last = markup
       connector.innerHTML = markup
@@ -960,7 +1047,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => remeasure())
     for (const column of [leftCol, rightCol, connector]) {
-      const target = column === connector ? connector : column.firstElementChild
+      const target = column === connector ? connector : column === rightCol && editing ? editing.contentDOM : column.firstElementChild
       if (observer !== null && target !== null) observer.observe(target)
     }
     return () => {
@@ -970,7 +1057,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       observer?.disconnect()
       connector.innerHTML = ''
     }
-  }, [connector, leftCol, rightCol, split, blame])
+  }, [connector, leftCol, rightCol, split, blame, editing])
 
   /*
    * Scrolling the current change into view. (M25)
@@ -1000,12 +1087,18 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
    * `scrollIntoView` walks *ancestor* scrollers as well, which in this app can move the tab
    * content and the window under a reader who asked for the next change in one pane.
    */
+  const lastStep = useRef({ currentChange, layout })
   useEffect(() => {
-    if (root === null || currentAnchor === null) return
+    const stepped = lastStep.current.currentChange !== currentChange || lastStep.current.layout !== layout
+    lastStep.current = { currentChange, layout }
+    if (root === null || currentAnchor === null || (!stepped && editing?.hasFocus && file.unsaved)) return
     const first = root.querySelector<HTMLElement>(
       `[data-at="${currentAnchor.first.hunk}:${currentAnchor.first.at}"]`,
     )
-    if (first === null) return
+    if (first === null) {
+      centerVirtualRow(root, `[data-at="${currentAnchor.first.hunk}:${currentAnchor.first.at}"]`)
+      return
+    }
     const scroller = first.closest<HTMLElement>('[data-audit="gitDiffScroller"]')
     if (scroller === null) return
     const last =
@@ -1034,7 +1127,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     scroller.scrollTop = Math.max(0, Math.min(want, scroller.scrollHeight - view))
     // `model` and `blame` are in the list because both change every row's geometry; the effect
     // and not the click handler, so `data-current` is committed and the scroll lands together.
-  }, [root, currentAnchor, layout, model, blame])
+  }, [root, currentChange, currentAnchor, layout, model, blame, editing, file.unsaved])
 
   /*
    * Announcing this diff to `navigate.nextChange` / `navigate.prevChange`. (M25)
@@ -1077,6 +1170,26 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     if (visible) navRef.current?.focus()
   }, [visible])
 
+  // Opening a diff from the tab strip can leave focus on its tab, or on the document
+  // after the old editor unmounts. Let Find work there immediately as well.
+  const showFind = find.show
+  useEffect(() => {
+    if (!visible || !root || !diff || diff.binary || hasImages) return
+    const doc = root.ownerDocument
+    const openFromTab = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) ||
+          e.key.toLowerCase() !== 'f' || focusedChangeNav() !== navStable.current) return
+      const tab = e.target instanceof Element ? e.target.closest('[role="tab"][aria-selected="true"]') : null
+      const tabId = tab?.closest<HTMLElement>('[data-tab-id]')?.dataset.tabId
+      if (e.target !== doc.body && (!tabId || tabId !== root.closest<HTMLElement>('[data-tab-id]')?.dataset.tabId)) return
+      if (doc.querySelector('[aria-modal="true"]')) return
+      e.preventDefault()
+      showFind()
+    }
+    doc.addEventListener('keydown', openFromTab)
+    return () => doc.removeEventListener('keydown', openFromTab)
+  }, [visible, root, diff, hasImages, showFind])
+
   /*
    * Next / previous change. (M25)
    *
@@ -1092,6 +1205,41 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     const next = stepIndex(anchors.length, currentChange, delta)
     if (next !== null) onCurrentChange?.(next)
   }
+  const focus = props.reviewFocus
+  const locations = props.reviewLocations
+  const seenLocations = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    if (!visible || !root || !locations) return
+    const reveal = new Set([...locations].filter(key => !seenLocations.current.has(key)))
+    seenLocations.current = locations
+    if (focus) reveal.add(`${focus.side}:${focus.line}`)
+    if (reveal.size) {
+      const holds = (row: DiffLineView) => reveal.has(`new:${row.newLineno}`) || reveal.has(`old:${row.oldLineno}`)
+      for (const segment of source) {
+        if (segment.kind === 'gap' && folds.has(segment.index) && segment.lines.some(holds)) onExpandGap?.(segment.index)
+        if (segment.kind === 'hunk' && whole === null && collapsed.has(segment.hunk.index) && segment.hunk.lines.some(holds)) onCollapse(segment.hunk.index)
+      }
+    }
+    if (!focus || (file.unsaved && focus.side === 'new')) return
+    const selector = `[data-local-note="${focus.id}"]`
+    let observer: MutationObserver | undefined
+    const revealNote = () => {
+      const el = root.querySelector<HTMLElement>(selector)
+      if (!el) return false
+      observer?.disconnect()
+      centerDiffRow(root, selector)
+      el.focus({ preventScroll: true })
+      clearReveal(focus.id)
+      return true
+    }
+    const frame = requestAnimationFrame(() => {
+      if (!revealNote() && centerVirtualRow(root, `[data-diff-${focus.side}="${focus.line}"]`)) {
+        observer = new MutationObserver(revealNote)
+        observer.observe(root, { subtree: true, childList: true })
+      }
+    })
+    return () => { cancelAnimationFrame(frame); observer?.disconnect() }
+  }, [focus, visible, root, source, whole, folds, collapsed, onCollapse, onExpandGap, locations, file.unsaved])
   const changeStepper = (
     <div className={styles.sides} role="group" aria-label="Changes">
       {([-1, 1] as const).map((delta) => (
@@ -1215,6 +1363,9 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       {/* One right-aligned group, so a long path clips against both switchers rather than
           having the free space split between two `margin-left: auto` siblings. */}
       <div className={styles.controls}>
+        {props.reviewControls}
+        {diff && !diff.binary && images === null && <button type="button" className={styles.side}
+          aria-label="Find in diff" title="Find in diff (Ctrl/Cmd+F)" onClick={find.show}><Icon name="search" size={1} /></button>}
         {images === null && changeStepper}
         {images === null && layoutSwitcher}
         {images === null && blameSwitcher}
@@ -1269,6 +1420,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
         // reader worked in the other. A pointer press is the cheapest true answer to
         // "which of them am I in".
         onPointerDown={() => navRef.current?.focus()}>
+        {file.portal}
         {header}
         <div className={styles.notice}>
           {reason === null ? (
@@ -1317,6 +1469,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     entry: SplitCell,
     which: 'old' | 'new' | 'both',
     className: string,
+    gutterOnly = false,
   ): ReactNode => {
     const { line, at } = entry
     const change = line.origin !== 'context'
@@ -1340,7 +1493,6 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
      * any difference — see `diffTokens.ts` for why that guard is the whole point of the module.
      * A miss here costs this row its colour and nothing else.
      */
-    const coloured = lineTokens(tokens, line)
     /*
      * Whether *this column* draws a tick box. (M25)
      *
@@ -1357,46 +1509,19 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
      * Unified is the layout that stages, which is also where the hunk boxes live; split is the
      * one that reads. Requested in exactly those terms.
      */
+    const codeSide = which === 'both' ? (line.newLineno === null ? 'old' : 'new') : which
     const reviewNumber = (side: 'old' | 'new', number: number | null) => {
-      const handler = props.readOnly === true ? props.onReviewLine : undefined
+      const handler = file.unsaved && side === 'new' ? undefined : props.onReviewLine
       return handler && number !== null
         ? <button type="button" className={styles.reviewLine}
             data-review-side={side} data-review-line={number}
             aria-label={`Comment on ${side} line ${number}`}
-            aria-pressed={props.readOnly === true && props.reviewLine?.side === side && props.reviewLine.line === number}
+            aria-pressed={props.reviewLine?.side === side && props.reviewLine.line === number}
             onClick={() => handler(side, number)}>{number}</button>
         : number ?? ''
     }
     const boxSide = selectable && which !== 'old'
-    const annotation = props.readOnly === true ? props.renderAfterLine?.(line.oldLineno, line.newLineno, which) : null
-    return (
-      <Fragment key={key}>
-      <div
-        className={`${className} ${rowClass(line.origin)}`}
-        {...(at === null
-          ? {}
-          : {
-              'data-audit': 'gitDiffRow',
-              'data-at': `${hunkIndex}:${at}`,
-              'data-selected': on ? 'true' : 'false',
-              // **Appended last, and it has to stay last.** `gitDiffSmoke.tsx`'s row regex
-              // matches these three attributes in order; inserting anywhere above would leave
-              // it matching nothing and every positional digest silently empty.
-              'data-current': currentKeys.has(mark(hunkIndex, at)) ? 'true' : 'false',
-            })}
-      >
-        {/*
-          * The line number, before the tick box on the new side. (M25)
-          *
-          * Three orders, one per column, because the two split columns are read from opposite
-          * directions: the left column's number sits at its right edge and the right column's at
-          * its left, so the two meet either side of the connector. The unified row is unchanged
-          * — it has both numbers, side by side, and no gutter to meet across.
-          *
-          * Ordering matters and is not cosmetic: a grid places its children **by order**, so
-          * these fragments and the per-side track lists in the stylesheet are one decision
-          * written in two files, and `check:diff-render` reads the order back off the markup.
-          */}
+    const gutter = <>
         {which === 'new' && <span className={styles.lineno}>{reviewNumber('new', numbered)}</span>}
         {boxSide && (
           <button
@@ -1465,6 +1590,42 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
         <span className={styles.sign}>
           {line.origin === 'addition' ? '+' : line.origin === 'deletion' ? '-' : ' '}
         </span>
+    </>
+    if (gutterOnly) return gutter
+    const coloured = lineTokens(tokens, line)
+    const annotation = props.renderAfterLine?.(line.oldLineno, file.unsaved ? null : line.newLineno, which)
+    const matches = find.spans[which].get(line)
+    return (
+      <Fragment key={key}>
+      <div
+        className={`${className} ${rowClass(line.origin)}`}
+        data-diff-old={which !== 'new' ? line.oldLineno ?? undefined : undefined}
+        data-diff-new={which !== 'old' ? line.newLineno ?? undefined : undefined}
+        {...(at === null
+          ? {}
+          : {
+              'data-audit': 'gitDiffRow',
+              'data-at': `${hunkIndex}:${at}`,
+              'data-selected': on ? 'true' : 'false',
+              // **Appended last, and it has to stay last.** `gitDiffSmoke.tsx`'s row regex
+              // matches these three attributes in order; inserting anywhere above would leave
+              // it matching nothing and every positional digest silently empty.
+              'data-current': currentKeys.has(mark(hunkIndex, at)) ? 'true' : 'false',
+            })}
+      >
+        {/*
+          * The line number, before the tick box on the new side. (M25)
+          *
+          * Three orders, one per column, because the two split columns are read from opposite
+          * directions: the left column's number sits at its right edge and the right column's at
+          * its left, so the two meet either side of the connector. The unified row is unchanged
+          * — it has both numbers, side by side, and no gutter to meet across.
+          *
+          * Ordering matters and is not cosmetic: a grid places its children **by order**, so
+          * these fragments and the per-side track lists in the stylesheet are one decision
+          * written in two files, and `check:diff-render` reads the order back off the markup.
+          */}
+        {gutter}
         <span className={styles.text}>
           {/*
             * Token spans, or the bare string exactly as this pane drew it before M25.
@@ -1483,7 +1644,8 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
             * numbers, sign column and blame cell are all in the chrome family — and letting an
             * imported scheme's ink fight them is a worse answer than leaving the body text be.
             */}
-          {coloured === null
+          <span data-diff-code={codeSide} data-line={codeSide === 'old' ? line.oldLineno : line.newLineno}>
+          {matches ? markedLine(line, coloured, matches, which) : coloured === null
             ? line.content
             : coloured.map((token, index) =>
                 token.cls === null ? (
@@ -1494,6 +1656,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
                   </span>
                 ),
               )}
+          </span>
           {line.noNewline && <span className={styles.noNewline}> ⏎ no newline at end of file</span>}
         </span>
         {/*
@@ -1650,6 +1813,8 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       <div
         className={styles.column}
         data-side={side}
+        data-find-side={side}
+        tabIndex={0}
         // What the changes iterator writes `scrollTop` on. Marked rather than found by class,
         // because the unified body is a different element with the same job.
         data-audit="gitDiffScroller"
@@ -1669,18 +1834,45 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     )
   }
 
+  const editableColumn = editing && file.doc && segments ? (
+    <>
+      <div className={styles.editColumn} data-layout={layout} data-find-side={layout === 'split' ? 'new' : 'both'}
+        data-boxed={selectable} data-blamed={blame !== null} ref={file.mount} />
+      <Suspense fallback={null}><EditableDiffRows view={editing} doc={file.doc} segments={segments} split={layout === 'split'}
+        selectable={selectable} selected={painted} current={currentKeys} spans={layout === 'split' ? find.spans.new : find.spans.both}
+        gutter={(h, at, line) => cell('', h, { line, at }, layout === 'split' ? 'new' : 'both', '', true)}
+        deletion={(h, at, line) => cell(`d${h}:${at}`, h, { line, at }, 'both', styles.row ?? '')}
+        annotation={(old, next, side) => props.renderAfterLine?.(old, file.unsaved ? null : next, side)}
+        hunkBar={h => hunkBar(h, 'both', `bar:${h}`)} fold={(gap, count) => foldRow(gap, count, `fold:${gap}`)} /></Suspense>
+    </>
+  ) : null
+
   return (
     <div className={styles.pane}
         data-audit="gitDiffPane"
         ref={setRoot}
+        tabIndex={-1}
+        onFocusCapture={e => find.trackSide(e.target)}
+        onPointerDownCapture={e => find.trackSide(e.target)}
+        onKeyDownCapture={editing ? e => {
+          if (e.target === editing.contentDOM || editing.contentDOM.contains(e.target as Node)) find.keyDown(e)
+        } : undefined}
+        onKeyDown={!diff.binary && !hasImages ? find.keyDown : undefined}
         // Settles the one tie `visible` cannot: a git diff tab in front and the log
         // tool window open on a revision diff are both mounted and both claim, and
         // without this the slot would keep whichever mounted last however long the
         // reader worked in the other. A pointer press is the cheapest true answer to
         // "which of them am I in".
         onPointerDown={() => navRef.current?.focus()}>
+      {file.portal}
       {header}
+      {!diff.binary && !hasImages && split === null && find.bar}
+      {!diff.binary && !hasImages && props.documents && props.navigationProject &&
+        <Suspense fallback={null}><DiffCodeNavigation root={root} project={props.navigationProject}
+          documents={props.documents} visible={visible} editorMenu={!!editing} showSourceLine={showSourceLine} /></Suspense>}
 
+      {file.failure && <p className={styles.note}>{file.failure}</p>}
+      {file.unsaved && staging && <p className={styles.note}>Save the file to select changes for staging or commit.</p>}
       {note !== null && (
         <p className={styles.note} data-audit="gitDiffNote">
           {note}
@@ -1709,6 +1901,8 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
         </p>
       )}
 
+      <div className={styles.viewport} data-split={visible && split !== null}>
+      {visible && !diff.binary && split !== null && find.bar}
       {!visible ? (
         /*
          * **A tab nobody is looking at draws no rows.** (M38)
@@ -1759,12 +1953,16 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
             * it. The paths are drawn by the effect above, which is also the only thing that
             * knows where either column is scrolled to.
             */}
-          <div className={styles.connector} data-audit="gitDiffConnector" aria-hidden="true">
-            <svg ref={setConnector} className={styles.connectorSvg} preserveAspectRatio="none" />
+          <div className={styles.connector} data-audit="gitDiffConnector">
+            {editableColumn && anchors.map((anchor, index) => <IconButton key={anchor.run} icon="arrow-right"
+              label={`Restore change ${index + 1} from the left`} data-restore-run={anchor.run}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => file.restore(mark(anchor.first.hunk, anchor.first.at))} />)}
+            <svg aria-hidden="true" ref={setConnector} className={styles.connectorSvg} preserveAspectRatio="none" />
           </div>
-          {column('new', split.right)}
+          {editableColumn ?? column('new', split.right)}
         </div>
-      ) : (
+      ) : editableColumn ?? (
         <div
           className={styles.body}
           data-audit="gitDiffScroller"
@@ -1867,6 +2065,9 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
         </div>
       )}
 
+      {visible && !diff.binary && !hasImages && <DiffOverview hunks={diff.hunks} lines={totalLines} onReveal={revealOverview} />}
+      </div>
+
       {/*
         * The footer is the staging half and is withheld entirely on the revision arm.
         *
@@ -1902,7 +2103,7 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
             type="button"
             className={`${styles.button} ${styles.primary}`}
             data-audit="gitDiffApply"
-            disabled={selection === null || busy}
+            disabled={!selectable || selection === null || busy}
             onClick={() => staging.onApply(marks)}
           >
             {actionLabel}
@@ -1917,6 +2118,8 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
 // --- the wiring -------------------------------------------------------------------------
 
 export interface GitDiffPaneProps {
+  tab?: string | undefined
+  documentPath?: string | undefined
   project: ProjectId
   /**
    * The tab's spec. A `git` or a `gitRevision` origin renders here; a Claude one belongs to
@@ -1934,7 +2137,7 @@ export interface GitDiffPaneProps {
   visible?: boolean
 }
 
-export function GitDiffPane({ project, spec, visible }: GitDiffPaneProps): ReactNode {
+export function GitDiffPane({ project, tab, documentPath, spec, visible }: GitDiffPaneProps): ReactNode {
   if (spec.origin.kind === 'gitRevision') {
     /*
      * Two frozen revisions of one file. (M18)
@@ -1953,6 +2156,8 @@ export function GitDiffPane({ project, spec, visible }: GitDiffPaneProps): React
         repo={repo}
         path={path}
         next={next}
+        tab={tab}
+        documentPath={documentPath}
         prev={prev}
         {...(visible === undefined ? {} : { visible })}
       />
@@ -1973,6 +2178,8 @@ export function GitDiffPane({ project, spec, visible }: GitDiffPaneProps): React
       repo={repo}
       path={path}
       from={side}
+      tab={tab}
+      documentPath={documentPath}
       visible={visible}
     />
   )
@@ -2038,6 +2245,8 @@ export function useDiffTokens(diff: DrawnDiff | null): DiffTokens | null {
 }
 
 interface GitDiffProps {
+  tab?: string | undefined
+  documentPath?: string | undefined
   project: ProjectId
   repo: RepoId
   path: string
@@ -2063,6 +2272,8 @@ interface GitDiffProps {
  * not a string, number or boolean silently reopens this.
  */
 const GitDiff = memo(function GitDiff({
+  tab,
+  documentPath,
   project,
   repo,
   path,
@@ -2098,6 +2309,7 @@ const GitDiff = memo(function GitDiff({
   const [busy, setBusy] = useState(false)
   /** Bumped to re-run the fetch; a git mutation anywhere invalidates this view. */
   const [nonce, setNonce] = useState(0)
+  const refresh = useCallback(() => setNonce(n => n + 1), [])
   /** Something invalidated this view while the tab was behind another one. See below. */
   const [stale, setStale] = useState(false)
 
@@ -2216,6 +2428,7 @@ const GitDiff = memo(function GitDiff({
     [blameFile],
   )
   const tokens = useDiffTokens(diff)
+  const documents = useMemo(() => diff ? gitDocuments(repo, diff) : null, [repo, diff])
 
   /**
    * The last refusal written to the log, so a diff that is gone writes one line and not one a
@@ -2549,6 +2762,7 @@ const GitDiff = memo(function GitDiff({
   }, [visible, stale])
 
   const switchSide = useCallback((next: DiffSide) => {
+    if (next === side) return
     // Positions do not transfer between sides; see the module comment.
     setMarks(new Set<string>())
     setNote(null)
@@ -2557,8 +2771,9 @@ const GitDiff = memo(function GitDiff({
     // reader has not seen, so it lands on its first change exactly as opening one does. The
     // stepper's position would not transfer anyway — the two sides have different anchors.
     revRef.current = null
+    setDiff(null)
     setSide(next)
-  }, [])
+  }, [side])
 
   const run = useCallback(async (what: string, call: () => Promise<unknown>) => {
     setBusy(true)
@@ -2584,7 +2799,7 @@ const GitDiff = memo(function GitDiff({
 
   const apply = useCallback(
     (chosen: Marks) => {
-      if (diff === null) return
+      if (diff === null || diff.side !== side) return
       const selection = pathSelection(chosen, diff)
       if (selection === null) return
       if (opFor(side) === 'stage') {
@@ -2623,8 +2838,13 @@ const GitDiff = memo(function GitDiff({
     [diff, side, project, repo, run],
   )
 
+  const annotations = useLocalAnnotations(project, repo, path, side, diff, visible, switchSide)
   return (
     <GitDiffView
+      fileTarget={tab ? { project, repo, tab, path, documentPath, working: side !== 'staged' && diff?.side === side, refresh } : undefined}
+      {...annotations}
+      navigationProject={project}
+      documents={documents}
       diff={diff}
       path={path}
       side={side}
@@ -2691,6 +2911,8 @@ function revLabel(side: RevSide, oid: string | null): string | null {
 }
 
 export interface RevisionDiffPaneProps {
+  tab?: string | undefined
+  documentPath?: string | undefined
   project: ProjectId
   repo: RepoId
   path: string
@@ -2758,7 +2980,7 @@ export interface RevisionDiffPaneProps {
  */
 function sameRevisionQuestion(a: RevisionDiffPaneProps, b: RevisionDiffPaneProps): boolean {
   return (
-    a.project === b.project &&
+    a.tab === b.tab && a.documentPath === b.documentPath && a.project === b.project &&
     a.repo === b.repo &&
     a.path === b.path &&
     a.visible === b.visible &&
@@ -2768,6 +2990,8 @@ function sameRevisionQuestion(a: RevisionDiffPaneProps, b: RevisionDiffPaneProps
 }
 
 export const RevisionDiffPane = memo(function RevisionDiffPane({
+  tab,
+  documentPath,
   project,
   repo,
   path,
@@ -2814,6 +3038,7 @@ export const RevisionDiffPane = memo(function RevisionDiffPane({
   const openedRef = useRef(false)
   /** Bumped to re-run the fetch. Only a moving side can bump it — see the module note above. */
   const [nonce, setNonce] = useState(0)
+  const refresh = useCallback(() => setNonce(n => n + 1), [])
   /** One line under the header. On this arm it only ever carries a blame refusal. */
   const [note, setNote] = useState<string | null>(null)
 
@@ -3038,10 +3263,14 @@ export const RevisionDiffPane = memo(function RevisionDiffPane({
     [blameFile],
   )
   const tokens = useDiffTokens(diff)
+  const documents = useMemo(() => diff ? gitDocuments(repo, diff) : null, [repo, diff])
 
   return (
     <GitDiffView
+      fileTarget={tab ? { project, repo, tab, path, documentPath, working: workingSide, refresh } : undefined}
       readOnly
+      navigationProject={project}
+      documents={documents}
       diff={diff}
       path={path}
       collapsed={collapsed}

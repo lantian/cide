@@ -89,6 +89,7 @@ import { Icon } from '@/icons/Icon'
 import styles from './RevisionPane.module.css'
 
 export interface RevisionPaneProps {
+  tab?: string | undefined
   /** The project the repository belongs to. Every call below needs it. */
   project: string
   repo: RepoId
@@ -161,6 +162,7 @@ interface Crumb {
 }
 
 export function RevisionPane({
+  tab,
   project,
   repo,
   path,
@@ -412,6 +414,7 @@ export function RevisionPane({
                */
               path={path}
               identity={identity}
+              revealTab={tab}
               doc={load.blob.text}
               readOnly
               /*

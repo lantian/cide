@@ -709,6 +709,7 @@ dependencies = [
 name = "cide-app"
 version = "0.18.2-dev"
 dependencies = [
+ "blake3",
  "block2",
  "cide-agents",
  "cide-claude",
@@ -728,10 +729,14 @@ dependencies = [
  "cide-search",
  "cide-spec",
  "cide-tasks",
+ "core-foundation 0.10.1",
+ "core-graphics 0.24.0",
  "dashmap",
+ "dispatch2",
  "drag",
  "futures-util",
  "gtk",
+ "ignore",
  "libc",
  "log",
  "objc2",
@@ -753,6 +758,7 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tempfile",
  "thiserror 2.0.19",
  "tokio",
  "tokio-tungstenite",
@@ -1147,6 +1153,7 @@ checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
 dependencies = [
  "core-foundation-sys",
  "libc",
+ "uuid",
 ]
 
 [[package]]

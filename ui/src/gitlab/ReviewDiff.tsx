@@ -1,3 +1,4 @@
+import { reviewDocuments } from '@/panes/diffNavigationModel'
 import { CommentBox, Thread } from './Discussions'
 import { DraftCard, draftAnchor, draftOn } from './Drafts'
 import { wholeFileSegments, type FileSegment } from '@/panes/diffRows'
@@ -31,9 +32,11 @@ import styles from './GitLab.module.css'
 /** Only remote fetching and review actions live here; drawing stays in Cide's diff viewer. */
 export function ReviewDiff({
   document: doc,
+  project,
   visible,
 }: {
   document: Document
+  project?: string | null | undefined
   visible: boolean
 }) {
   const snapshot = useGitLab()
@@ -53,6 +56,7 @@ export function ReviewDiff({
   )
   const tokens = useDiffTokens(diff)
   const key = JSON.stringify(documentKey(doc))
+  const documents = useMemo(() => diff ? reviewDocuments(documentKey(doc), diff) : null, [diff, key])
   const requested = snapshot.editor
   const at =
     requested && JSON.stringify(documentKey(requested)) === key
@@ -261,6 +265,8 @@ export function ReviewDiff({
     <div ref={host} className={styles.surface}>
       <GitDiffView
         readOnly
+        navigationProject={project ?? undefined}
+        documents={documents}
         diff={diff}
         path={doc.path}
         busy={!diff && !error}

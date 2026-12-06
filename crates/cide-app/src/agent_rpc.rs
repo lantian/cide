@@ -357,6 +357,7 @@ enum Scope {
     /// `cide_mr_*` tools and **nothing** of the tracker or the orchestration — see
     /// `cide_agents::review`'s header for why the line is drawn there.
     Review {
+        local: Option<Arc<cide_git::review::Snapshot>>,
         run: RunId,
         review: String,
         label: String,
@@ -2462,6 +2463,7 @@ fn app_binder(app: AppHandle) -> Arc<Binder> {
                 caller: tools::CallerKind::Run,
             }),
             Scope::Review {
+                local,
                 run,
                 review,
                 label,
@@ -2469,6 +2471,7 @@ fn app_binder(app: AppHandle) -> Arc<Binder> {
                 cwd,
             } => Box::new(crate::mr_review::ReviewTools::new(
                 app.clone(),
+                local,
                 run,
                 review,
                 label,
@@ -2760,7 +2763,8 @@ fn run_scope_of(runs: &[crate::agents::RunScope], run: RunId) -> Option<Scope> {
             },
             // Decided by what the registry says the run was started as, never by its role id:
             // a real role could be called `mr-review` too. See `RunPurpose`.
-            crate::agents::RunPurpose::MrReview { review, .. } => Scope::Review {
+            crate::agents::RunPurpose::MrReview { review, local, .. } => Scope::Review {
+                local: local.clone(),
                 run: live.run,
                 review: review.clone(),
                 label: live.label.clone(),
@@ -6010,6 +6014,7 @@ mod tests {
         let project = ProjectId::new();
         let mut review = a_run(project, "mr-review");
         review.purpose = crate::agents::RunPurpose::MrReview {
+            local: None,
             review: "r1".into(),
             cwd: PathBuf::from("/cache/review/source"),
             brief: String::new(),
@@ -6027,6 +6032,7 @@ mod tests {
         assert_eq!(
             run_scope_of(&runs, review.run),
             Some(Scope::Review {
+                local: None,
                 run: review.run,
                 review: "r1".into(),
                 label: review.label.clone(),

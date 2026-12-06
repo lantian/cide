@@ -19800,3 +19800,45 @@ of its own; the worktree milestone's "Ninth" call stands.
   5. Pick the project row. All three surfaces return to the project.
   6. `./run.sh --audit-panes` for the strip's layout.
 
+## M208 — Review working changes from the Git diff
+
+The eye in the Git sidebar header and **Review changes** in a diff open the same harness picker
+and repository instructions used for a GitLab MR. The eye follows the selected worktree.
+With multiple repositories, it uses the current tree row or asks which repository to review.
+The reviewer reads an isolated checkout of the selected repository, including untracked files and
+the intermediate staged version of a partially staged file. Its findings go to **Git → Notes**.
+Clicking a line number creates a note. The pencil beside a changed file opens its notes, and
+clicking a note's location reveals it inline. **Discuss** reaches the reviewer that wrote a finding.
+
+Threads are saved per worktree. A partial commit retires the notes on the committed changes.
+An edit that makes a location ambiguous leaves the thread in the panel marked **Outdated**.
+Reopening the project also reconciles commits made outside cide.
+
+Working-tree, revision and MR text diffs share Find and clickable scrollbar marks. In split view,
+Ctrl/Cmd+F opens Find above the focused column. Both bars can stay open, each with its own query,
+options, highlights and match count. Unified view searches both versions and counts shared context
+once. Navigating to a match opens any fold that contains it.
+The marks show additions, deletions and replacements and navigate independently of staging selections.
+
+Real-repository tests cover snapshot isolation, renames, partial commits, amends and retained
+discussion checkouts. The rendered UI check exercises notes, the reviewer dialog, Find and
+scrollbar navigation in unified, split and narrow layouts. Reviewer launch and replies use a mock
+in the UI check.
+
+A WebKitGTK regression reproduced the review-hook crash by reusing a cached module after a Vite
+restart. Development startup now finishes dependency optimization before serving modules, so the
+renderer and the Git panel share one React URL across cold and warm starts. The editable diff
+installs its CodeMirror decorations once per editor and clears them when its rows unmount.
+An isolated `./run.sh` launch opened a changed file from the Git panel, switched layouts, jumped
+to a scrollbar mark, saved a line note, displayed the sidebar pencil, found text and opened the
+reviewer dialog. A native run also opened the sidebar reviewer before opening a diff and after
+switching worktrees. It showed both split Find bars on the same row, each with a separate match.
+A live model conversation remains unverified.
+
+## M209 — Edit the working file inside a Git diff
+
+Unstaged, All and Compare with Working Tree open the current text in the same editor buffer as the file tab. In a split diff the left pane shows the baseline. Each changed block has a right-pointing arrow in the middle column. It restores that block as one undoable edit, including when two blocks share a Git hunk. Unified view supports typing through the current text and displays deleted lines as read-only rows.
+
+Editing pins a preview tab. Manual save, autosave, shared undo and unsaved-close handling use the file editor. Saving the final restored change keeps the file open. A deleted working file has no restore action.
+
+The headless Chromium audit uses the real editor and mocked IPC. It exercises mouse and keyboard restoration, offscreen changes, layout switches, shared edits, staging after save and CRLF preservation. Native tests cover preview retargeting, close guards, and index, HEAD and historical baselines in temporary Git repositories.

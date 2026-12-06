@@ -22,7 +22,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from '@codemirror/commands'
 import {
   bracketMatching,
   indentOnInput,
@@ -66,7 +66,7 @@ import {
 import { captureLineEndings, restoreLineEndings, type DocumentEndings } from './lineEndings'
 import type { AutosaveReason } from './autosave'
 import { exceedsBytes } from './byteSize'
-import { pendingReveals, planReveal, registerReveal } from './revealRequest'
+import { pendingReveals, planReveal, registerReveal, tabRevealKey, type RevealReceiver } from './revealRequest'
 import { planRestore, type FileView } from './position'
 import { viewTracker } from './viewTracker'
 import { navRecorder } from './navRecorder'
@@ -125,6 +125,9 @@ import styles from './EditorSurface.module.css'
 export const HIGHLIGHT_LIMIT_BYTES = 1024 * 1024
 
 export interface EditorSurfaceProps {
+  /** Gives a Git diff the current file view after shared history and recovery are attached. */
+  onFileView?: ((view: EditorView | null, model?: ReturnType<typeof documentFor>) => void) | undefined
+  revealTab?: string | undefined
   sharedFile?: boolean | undefined
   untitled?: { languagePath: string; onPaste: (text: string) => void } | undefined
   comparison?: ClipboardComparison | undefined
@@ -548,6 +551,7 @@ function indentExtensions(source: string, indent: EditorSurfaceProps['indent']):
 
 export function EditorSurface({
   sharedFile = false,
+  onFileView,
   untitled,
   comparison,
   path,
@@ -560,6 +564,7 @@ export function EditorSurface({
   root,
   project,
   doc,
+  revealTab,
   reloadKey = 0,
   readOnly = false,
   completion,
@@ -586,7 +591,10 @@ export function EditorSurface({
   onShowHistory,
   recovered,
 }: EditorSurfaceProps): ReactNode {
+  const tabReceiver = useRef<RevealReceiver | null>(null)
   const sourceMarks = useRef(new Compartment())
+  const fileViewCb = useRef(onFileView)
+  fileViewCb.current = onFileView
   const comparisonRef = useRef(comparison)
   comparisonRef.current = comparison
   const clipboardViewRef = useRef<EditorView | null>(null)
@@ -1128,6 +1136,11 @@ export function EditorSurface({
       highlightActiveLineGutter(),
       highlightActiveLine(),
       history(),
+      ...(fileViewCb.current ? [
+        EditorView.contentAttributes.of({ 'aria-label': 'Current file' }),
+        EditorState.transactionExtender.of(tr =>
+          tr.isUserEvent('input.restore') ? { annotations: isolateHistory.of('full') } : null),
+      ] : []),
       drawSelection(),
       dropCursor(),
       rectangularSelection(),
@@ -1630,6 +1643,7 @@ export function EditorSurface({
     // Hand the awaitable save outward, so a close confirmation can offer *Save and close*.
     // Cleared in the cleanup below: a handle to a destroyed view would write from a buffer
     // that is no longer on screen.
+    fileViewCb.current?.(view, documentFor(identity))
     saveHandleCb.current?.(() => saveNow(view))
 
     /*
@@ -1998,7 +2012,7 @@ export function EditorSurface({
      * line 1 with no request left to spend. Nothing else in this repository can see that failure,
      * which is why `check:editor` asserts this argument by name.
      */
-    const stopReveal = registerReveal(embedded?.revealKey ?? identity, (target) => {
+    const receive: RevealReceiver = (target) => {
       try {
         // Every decision is `planReveal`'s, so this handler holds only the two things a headless
         // check could not run anyway: the dispatch and the focus call.
@@ -2020,7 +2034,9 @@ export function EditorSurface({
       } catch (error) {
         console.error('[cide] the editor could not reveal that position', error)
       }
-    })
+    }
+    const stopReveal = registerReveal(embedded?.revealKey ?? identity, receive)
+    tabReceiver.current = receive
 
     // Fire-and-forget, and guarded on the view still being the live one: a tab closed while
     // its grammar chunk is in flight would otherwise dispatch into a destroyed editor.
@@ -2057,8 +2073,10 @@ export function EditorSurface({
       caret?.release()
       if (slotRef.current === readout) slotRef.current = null
       // Before `destroy`, so a request racing the unmount cannot dispatch into a dead view.
+      tabReceiver.current = null
       stopReveal()
       stopPolarity()
+      fileViewCb.current?.(null)
       stopShared()
       clipboardViewRef.current = null
       if (destroyView) destroyView()
@@ -2072,6 +2090,12 @@ export function EditorSurface({
     // whose every addition has cost somebody their unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, reloadKey])
+
+  useEffect(() => {
+    if (revealTab && onScreen && tabReceiver.current) {
+      return registerReveal(tabRevealKey(revealTab), tabReceiver.current)
+    }
+  }, [revealTab, path, reloadKey, onScreen])
 
   const draftLanguagePath = untitled?.languagePath
   useEffect(() => {

@@ -9,7 +9,8 @@
  * `agentReview` so the panel's review note follows it like a launched review.
  */
 import { useState } from 'react'
-import { gitlab } from '@/ipc/client'
+import { invalidate, type LocalTarget } from '@/gitReview/store'
+import { gitlab, localReview } from '@/ipc/client'
 import type { GitLabDraft } from '@/ipc/generated'
 import { Button } from '@/kit/components/Button'
 import { Textarea } from '@/kit/components/Field'
@@ -77,8 +78,10 @@ export function DraftReplies({
 export function DiscussBox({
   review,
   draft,
+  local,
   onDone,
 }: {
+  local?: LocalTarget | undefined
   review: string
   draft: GitLabDraft
   onDone: () => void
@@ -95,12 +98,13 @@ export function DiscussBox({
         import('@/store/workspace'),
         import('@/keys/target'),
       ])
-      const project = activeProjectIdOf(useWorkspace.getState().boot)
+      const project = local?.project ?? activeProjectIdOf(useWorkspace.getState().boot)
       if (!project)
         throw new Error(
           'Open a workspace project to host the reviewer: a revived review runs in its queue.',
         )
-      const revived = await gitlab.discussDraft(project, review, draft.id, body)
+      const revived = local ? await localReview.discuss(project, local.repo, draft.id, body)
+        : await gitlab.discussDraft(project, review, draft.id, body)
       if (revived !== null && draft.author.harness !== null)
         adoptAgentReview(review, project, revived, draft.author.harness)
       setBody('')
@@ -111,7 +115,8 @@ export function DiscussBox({
       // coming, so the saved text is cleared from the composer only once it is in the thread.
       setError(message(e))
     } finally {
-      await refreshDrafts(review).catch(() => undefined)
+      if (local) invalidate(local.project, local.repo)
+      else await refreshDrafts(review).catch(() => undefined)
       setBusy(false)
     }
   }

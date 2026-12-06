@@ -232,7 +232,13 @@ export function defaultReviewPrompt(
   },
   webUrl: string | undefined,
 ): string {
-  const repo = repositoryOfMr(webUrl)
+  return promptForRepository(preferences, repositoryOfMr(webUrl))
+}
+
+export function promptForRepository(
+  preferences: { reviewPrompt: string; reviewPrompts: readonly { repository: string; prompt: string }[] },
+  repo: { host: string; path: string } | null,
+): string {
   if (repo) {
     const path = repo.path.toLowerCase()
     const full = `${repo.host.toLowerCase()}/${path}`

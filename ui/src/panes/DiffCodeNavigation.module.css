@@ -1,0 +1,31 @@
+.excerpt {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 35%;
+  overflow: auto;
+  padding: 0 var(--sp-3) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.excerpt header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--dim);
+  font-size: var(--fs-ui-12);
+}
+.line {
+  display: flex;
+  gap: var(--sp-3);
+  font: var(--fs-ui-12)/1.5 var(--font-mono);
+}
+.line > span {
+  min-width: 4ch;
+  text-align: right;
+  color: var(--faint);
+}
+.line code {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

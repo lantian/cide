@@ -10,6 +10,7 @@
  * session owns text and undo history, while this host retains file loading, conflict checks,
  * autosave and recovery. Closing either view leaves that document in the remaining view.
  */
+import { fileDocumentPath } from '@/editor/fileDocument'
 import {
   useCallback,
   useEffect,
@@ -19,7 +20,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { EditorSurface, type SaveCause } from '@/editor/EditorSurface'
+import { EditorSurface, type EditorSurfaceProps, type SaveCause } from '@/editor/EditorSurface'
 
 /**
  * How long a burst of `cide://git-status` events is held before one on-disk check runs.
@@ -93,6 +94,7 @@ import type { ProjectId } from '@/ipc/client'
 import styles from './EditorPane.module.css'
 
 export interface EditorPaneProps {
+  onFileView?: EditorSurfaceProps['onFileView']
   comparison?: ClipboardComparison | undefined
   /** Absolute path of the file this tab shows. */
   path: string
@@ -183,6 +185,7 @@ const POSITION_DEBOUNCE_MS = 500
 const mountedPanes = new Map<string, number>()
 
 export function EditorPane({
+  onFileView,
   comparison,
   path,
   root,
@@ -430,7 +433,7 @@ export function EditorPane({
       const kept = backedUpRef.current
       if (kept === null || project === undefined || tab === undefined) return
       const open = (useWorkspace.getState().boot?.workspace.projects[project]?.tabs ?? []).some(
-        (t) => t.id === tab || ((t.kind.kind === 'file' || t.kind.kind === 'clipboardDiff') && t.kind.path === kept),
+        (t) => t.id === tab || (fileDocumentPath(t.kind) === kept),
       )
       if (!open) {
         backedUpRef.current = null
@@ -862,7 +865,7 @@ export function EditorPane({
       // Fire-and-forget: the dot is a hint, and a failed report must not interrupt typing.
       // The authoritative answer to "are there unsaved changes" is the buffer itself, which
       // is why nothing here waits for the round trip.
-      void fileApi.setDirty(project, tab, dirty).catch(() => {})
+      void fileApi.setDirty(project, tab, dirty, path).catch(() => {})
     },
     [forgetBackup, path, project, tab],
   )
@@ -1491,8 +1494,8 @@ export function EditorPane({
         <MaybeMarkdown
           path={path}
           project={project}
-          forceText={comparison !== undefined}
-          view={comparison ? 'text' : mdView}
+          forceText={comparison !== undefined || onFileView !== undefined}
+          view={comparison || onFileView ? 'text' : mdView}
           onView={chooseView}
           readText={readText}
           subscribeText={subscribeText}
@@ -1502,6 +1505,8 @@ export function EditorPane({
         >
         <EditorSurface
           sharedFile
+          onFileView={onFileView}
+          revealTab={tab}
           comparison={comparison}
           path={path}
           onShowHistory={onShowHistory}

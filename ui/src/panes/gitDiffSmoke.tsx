@@ -1098,3 +1098,4 @@ const digests: DiffDigest[] = [
 ]
 
 console.log(JSON.stringify(digests))
+export { bufferHunks, normalizedText, restoreRanges } from './diffEditModel'

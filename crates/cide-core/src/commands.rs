@@ -159,6 +159,7 @@ pub const CONTEXT_FLAGS: &[&str] = &[
     // It cannot degenerate into the constant `repoOpen` became: the value is the length of a
     // stack that mounting, tab activation and a pointer press all move.
     "diffFocused",
+    "diffCodeFocused",
     "gitlabReviewActive",
 ];
 
@@ -1316,7 +1317,7 @@ fn build() -> Vec<Command> {
             // line…" from it — the space is in the title and not in the needle.
             .keywords(&["goto", "jump", "line", "number", "column"]),
         Command::new("navigate.definition", "Go to definition", NAVIGATE)
-            .when("editorFocused")
+            .when("editorFocused || diffCodeFocused")
             .keywords(&["declaration", "jump", "resolve", "symbol", "source"]),
         // IDEA's *Quick Documentation*. (M60) A separate id rather than a mode of
         // `navigate.definition`, for the reason the block below gives about implementation: it
@@ -1376,7 +1377,7 @@ fn build() -> Vec<Command> {
          * `editorFocused` and nothing weaker, like every other member of this group.
          */
         Command::new("navigate.implementation", "Go to implementation", NAVIGATE)
-            .when("editorFocused")
+            .when("editorFocused || diffCodeFocused")
             // "implementors" and "concrete" are what a person types; "interface", "impl",
             // "override" and "subclass" are what they call the thing they are standing on. None
             // of the five title/id scoring tiers reaches this row from any of them.
@@ -1389,7 +1390,7 @@ fn build() -> Vec<Command> {
                 "subclass",
             ]),
         Command::new("navigate.usages", "Find usages", NAVIGATE)
-            .when("editorFocused")
+            .when("editorFocused || diffCodeFocused")
             // "references" is what the protocol calls it, "callers" and "uses" are what a person
             // types, and none of the five title/id scoring tiers reaches "Find usages" from any
             // of them.

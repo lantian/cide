@@ -808,6 +808,7 @@ fn open_diff_tab(app: &AppHandle, project: ProjectId, broker: &DiffBroker, reque
         // particular file, and the preview slot is by definition the tab a stray click may
         // re-point. `retarget_diff` refuses it a second time on the way in.
         let kind = TabKind::Diff {
+            document: None,
             spec,
             preview: false,
         };

@@ -189,6 +189,10 @@ pub enum GitLabRequest {
     Checkout {
         review: String,
         sha: String,
+        /// Fetch an MR base from its target project, including for fork MRs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        base: Option<bool>,
     },
     SourceTree {
         review: String,

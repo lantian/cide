@@ -58,6 +58,9 @@ tauri-plugin-updater = { workspace = true }
 tauri-plugin-window-state = { workspace = true }
 
 dashmap = { workspace = true }
+ignore = { workspace = true }
+tempfile = { workspace = true }
+blake3 = { workspace = true }
 # Only for `tauri_plugin_log::Builder::level_for`. This crate's own logging is `tracing`.
 log = { workspace = true }
 # The IDE server is async; `ide.rs` owns a runtime for it rather than making the app async.
@@ -100,6 +103,9 @@ objc2 = { workspace = true }
 block2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
+core-foundation = { workspace = true }
+core-graphics = { workspace = true }
+dispatch2 = { workspace = true }
 
 [build-dependencies]
 tauri-build = { workspace = true }

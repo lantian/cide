@@ -467,15 +467,35 @@ pub fn raw_file_at(diff: &Diff<'_>, index: usize) -> Result<Option<RawFile>> {
 
 /// The diff of exactly one path, or `None` when it has no changes on that side.
 pub fn file_diff(repo: &Repository, path: &str, request: DiffRequest) -> Result<Option<RawFile>> {
-    if request.renames
-        && let Some((Some(old), new)) = crate::rename::endpoints(repo, path, request.side)?
-        && old != new
-    {
-        let diff = build_paths(repo, request, &[&old, &new])?;
-        return Ok(raw_files(&diff)?.into_iter().find(|f| f.path == new));
-    }
-    let diff = build(repo, request, Some(path))?;
-    Ok(raw_files(&diff)?.into_iter().find(|f| f.path == path))
+    let rename = if request.renames {
+        crate::rename::endpoints(repo, path, request.side)?
+    } else {
+        None
+    };
+    file_diff_at(
+        repo,
+        path,
+        request,
+        rename
+            .as_ref()
+            .map(|(old, new)| (old.as_deref(), new.as_str())),
+    )
+}
+
+/// Read a patch using already-resolved endpoints. The notes list looks up many
+/// files and comparisons in one pass over the repository's rename status.
+pub(crate) fn file_diff_at(
+    repo: &Repository,
+    path: &str,
+    request: DiffRequest,
+    rename: Option<(Option<&str>, &str)>,
+) -> Result<Option<RawFile>> {
+    let (old, new) = rename.unwrap_or((None, path));
+    let diff = match old {
+        Some(old) if old != new => build_paths(repo, request, &[old, new])?,
+        _ => build(repo, request, Some(new))?,
+    };
+    Ok(raw_files(&diff)?.into_iter().find(|f| f.path == new))
 }
 
 /// The source of a whole rename is a deletion of HEAD's blob, even if an unrelated
@@ -538,6 +558,43 @@ pub fn hunk_views(file: &RawFile) -> Vec<DiffHunkView> {
         .collect()
 }
 
+/// Keep an open comparison editable when saving or staging removes its last hunk.
+/// A tracked regular blob must still have a regular working file at this exact path.
+pub(crate) fn unchanged_worktree(
+    repo: &Repository,
+    path: &str,
+    baseline: Option<(Oid, u32)>,
+) -> Option<RawFile> {
+    let (oid, mode) = baseline?;
+    if mode & 0o170000 != 0o100000 || cide_core::image::is_image_path(path) {
+        return None;
+    }
+    let root = repo.workdir()?.canonicalize().ok()?;
+    let full = root.join(path);
+    let meta = full.symlink_metadata().ok()?;
+    if !meta.is_file()
+        || meta.len() > crate::revision::MAX_BLOB_BYTES as u64
+        || full.canonicalize().ok()? != full
+    {
+        return None;
+    }
+    let blob = repo.find_blob(oid).ok()?;
+    if blob.is_binary() || blob.size() > crate::revision::MAX_BLOB_BYTES {
+        return None;
+    }
+    Some(RawFile {
+        path: path.into(),
+        old_path: None,
+        header: Vec::new(),
+        binary_body: None,
+        status: Delta::Unmodified,
+        binary: false,
+        old_mode: mode,
+        new_mode: mode,
+        hunks: Vec::new(),
+    })
+}
+
 /// The frontend's view of a file diff.
 ///
 /// Takes the repository because the view now carries the whole file alongside the hunks —
@@ -547,6 +604,8 @@ pub fn hunk_views(file: &RawFile) -> Vec<DiffHunkView> {
 pub fn view(repo: &Repository, file: &RawFile, side: DiffSide) -> FileDiff {
     let texts = side_texts(repo, file, side);
     FileDiff {
+        head_oid: None,
+        index_tree: None,
         images: None,
         path: file.path.clone(),
         old_path: file.old_path.clone(),
@@ -579,7 +638,7 @@ pub fn state_of(delta: Delta) -> FileState {
     }
 }
 
-fn path_of(file: &git2::DiffFile<'_>) -> Option<String> {
+pub(crate) fn path_of(file: &git2::DiffFile<'_>) -> Option<String> {
     file.path_bytes()
         .map(|b| String::from_utf8_lossy(b).into_owned())
 }
@@ -671,7 +730,8 @@ pub(crate) fn blob_read(repo: &Repository, oid: Oid) -> TextRead {
     if blob.size() > crate::revision::MAX_BLOB_BYTES {
         return TextRead::TooLarge;
     }
-    TextRead::Text(String::from_utf8_lossy(blob.content()).into_owned())
+    std::str::from_utf8(blob.content())
+        .map_or(TextRead::Missing, |text| TextRead::Text(text.to_owned()))
 }
 
 /// The content of `path` in `tree`, when both exist.
@@ -714,7 +774,7 @@ pub(crate) fn workdir_read(repo: &Repository, path: &str) -> TextRead {
         return TextRead::TooLarge;
     }
     match std::fs::read(&full) {
-        Ok(bytes) => TextRead::Text(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(bytes) => String::from_utf8(bytes).map_or(TextRead::Missing, TextRead::Text),
         Err(_) => TextRead::Missing,
     }
 }
@@ -730,7 +790,7 @@ pub(crate) fn workdir_read(repo: &Repository, path: &str) -> TextRead {
 /// The old side reads at the pre-rename path when the delta carries one. Absent sides (an
 /// added file's old, a deleted file's new) come back `Missing` from the reads themselves —
 /// the tree has no entry, the index has no stage-0 entry, the disk has no file.
-fn side_texts(repo: &Repository, file: &RawFile, side: DiffSide) -> DiffTexts {
+pub(crate) fn side_texts(repo: &Repository, file: &RawFile, side: DiffSide) -> DiffTexts {
     if text_skip(file) {
         return DiffTexts::NONE;
     }

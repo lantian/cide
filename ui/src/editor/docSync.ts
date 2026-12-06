@@ -66,6 +66,7 @@ import { diagnostics as diagnosticsApi, type ProjectId } from '@/ipc/client'
 const SYNC_MS = 300
 
 interface Doc {
+  ready: Promise<void>
   project: ProjectId
   /** How many panes have this file open. `didClose` goes when it reaches zero. */
   refs: number
@@ -183,15 +184,17 @@ export function flushDoc(path: string): Promise<void> {
 }
 
 /** A pane opened this file. Only the first one tells the server. */
-export function openDoc(project: ProjectId, path: string, text: string): void {
+export function openDoc(project: ProjectId, path: string, text: string): Promise<void> {
   const existing = docs.get(path)
   if (existing !== undefined) {
     existing.refs += 1
-    return
+    return existing.ready
   }
-  const doc: Doc = { project, refs: 1, version: 1, timer: null, pending: null }
+  const ready = diagnosticsApi.didOpen(project, path, 1, text)
+  const doc: Doc = { project, ready, refs: 1, version: 1, timer: null, pending: null }
   docs.set(path, doc)
-  fire(diagnosticsApi.didOpen(project, path, doc.version, text))
+  fire(ready)
+  return ready
 }
 
 /** The user typed. Coalesced onto the next `SYNC_MS` tick. */

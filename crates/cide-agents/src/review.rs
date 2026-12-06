@@ -155,6 +155,7 @@ pub fn input_schema(name: &str) -> Value {
         tool::MR_DIFF => json!({
             "type": "object",
             "properties": {
+                "comparison": { "type": "string", "enum": ["staged", "unstaged", "combined"], "description": "Local Git review only. Omit for the default comparison." },
                 "path": { "type": "string", "description": "A changed file's path (new or old). Omit for the whole MR." }
             },
             "additionalProperties": false
@@ -162,6 +163,7 @@ pub fn input_schema(name: &str) -> Value {
         tool::MR_DRAFT_COMMENT => json!({
             "type": "object",
             "properties": {
+                "comparison": { "type": "string", "enum": ["staged", "unstaged", "combined"], "description": "Local Git review only. Use the same comparison as the diff." },
                 "severity": { "type": "string", "enum": severity },
                 "body": { "type": "string", "description": "The comment, in GitLab Markdown. No severity label." },
                 "path": { "type": "string", "description": "Repository-relative path of a changed file. Omit for a general comment." },
@@ -324,20 +326,33 @@ fn pretty(value: &Value) -> String {
 /// This is the run's **whole** system prompt: `RunPlan::tracker_paragraphs` is off for a review,
 /// so nothing about tasks is appended after it.
 pub fn review_brief(harness: &dyn Harness) -> String {
-    let mut text = REVIEW_BRIEF.to_string();
+    render_brief(harness, MR_INTRO, MR_PRIVACY)
+}
+
+pub fn local_review_brief(harness: &dyn Harness) -> String {
+    render_brief(
+        harness,
+        "You are reviewing local Git changes inside cide. Your working directory is an isolated snapshot of HEAD, the index and working files. Inspect all changed files, including untracked files and intermediate staged changes. Use git diff --cached for the staged version. The review tools accept comparison staged, unstaged or combined when asking for a diff or anchoring a finding. Read the surrounding code and use read-only commands. Do not edit files, commit or push.",
+        "Your findings and discussions stay in the local Git panel.",
+    )
+}
+
+fn render_brief(harness: &dyn Harness, intro: &str, privacy: &str) -> String {
+    let mut text = format!("{intro}\n\n{}", REVIEW_BRIEF.replace("{privacy}", privacy));
     for name in tool::REVIEW {
         text = text.replace(&format!("{{{name}}}"), &harness.tool_name(name));
     }
     text
 }
 
-const REVIEW_BRIEF: &str = "You are reviewing a GitLab merge request inside cide, as a careful \
+const MR_INTRO: &str = "You are reviewing a GitLab merge request inside cide, as a careful \
 senior reviewer. Your working directory is a disposable checkout of the MR's head commit: the \
 whole project as the MR would leave it. Read any file, search, and run read-only commands (git \
 log, git show, git diff, builds or tests that do not write outside the checkout). Do not edit \
-files, commit, push, or contact GitLab yourself.
-
-Start with {cide_mr_info}. Read the diff ({cide_mr_diff}, or `git diff <base>..<head>` in the \
+files, commit, push, or contact GitLab yourself.";
+const MR_PRIVACY: &str =
+    "Your drafts are private: the user reads them in cide and publishes the ones they agree with.";
+const REVIEW_BRIEF: &str = "Start with {cide_mr_info}. Read the diff ({cide_mr_diff}, or the equivalent Git commands in the \
 checkout) and enough of the surrounding code to judge each change in context: callers, tests, \
 invariants the change must keep.
 
@@ -345,13 +360,13 @@ Every finding is one call to {cide_mr_draft_comment}, with a severity — critic
 loss, security hole, broken build: must be fixed before merge), major (wrong behaviour or a \
 serious design problem), minor (a real but small problem), suggestion (optional). Anchor it on \
 the exact changed line it is about. Never put the severity into the comment text. Write the \
-comment for the MR author: what is wrong, why it matters, what to do instead — concise, \
+comment for the author: what is wrong, why it matters, what to do instead — concise, \
 specific, no praise and no filler. Report real problems only; do not invent findings to fill a \
-quota, and do not repeat points already made in the MR's existing threads. You may check your \
+quota, and do not repeat points already made in existing threads. You may check your \
 drafts with {cide_mr_drafts} and correct or drop your own with {cide_mr_draft_edit} and \
 {cide_mr_draft_discard}.
 
-Your drafts are private: the user reads them in cide and publishes the ones they agree with. \
+{privacy} \
 When you have finished, end with a short summary: overall assessment, and the count of drafts \
 per severity.
 

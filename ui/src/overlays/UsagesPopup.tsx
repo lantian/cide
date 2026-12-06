@@ -132,7 +132,18 @@ export function UsagesPopup({ onDismiss, onGoTo }: UsagesPopupProps) {
    * twenty-second whole-workspace search really does stop rather than merely stopping being
    * watched — the difference between "Escape cancelled it" and "Escape stopped showing it".
    */
-  useEffect(() => cancelUsages, [])
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      const { generation } = useUsages.getState()
+      // A StrictMode remount keeps the picker and its version-specific row opener.
+      queueMicrotask(() => {
+        if (!mounted.current && useUsages.getState().generation === generation) cancelUsages()
+      })
+    }
+  }, [])
 
   const viewport = useRef<HTMLDivElement>(null)
   // The chrome scale, for the one measurement CSS never sees: a virtualized row is placed by
@@ -158,8 +169,10 @@ export function UsagesPopup({ onDismiss, onGoTo }: UsagesPopupProps) {
     // Dismiss first, exactly as every other picker does: `onGoTo` reveals into a buffer, and
     // revealing under a modal that still holds focus is how a caret moves and the keyboard does
     // not follow it. `onDismiss` also cancels, so a search still running is stopped.
+    const openResult = useUsages.getState().openResult
     onDismiss()
-    onGoTo(row.path, row.line, row.column, row.endColumn)
+    if (openResult) openResult(row)
+    else onGoTo(row.path, row.line, row.column, row.endColumn)
   }
 
   const onKeyDown = (event: React.KeyboardEvent) => {

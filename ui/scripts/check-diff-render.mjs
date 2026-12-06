@@ -59,7 +59,7 @@ try {
   const printed = []
   const log = console.log
   console.log = (line) => printed.push(line)
-  await import(`file://${resolve(out, 'gitDiffSmoke.js')}`)
+  const { bufferHunks, normalizedText, restoreRanges } = await import(`file://${resolve(out, 'gitDiffSmoke.js')}`)
   console.log = log
 
   const byName = Object.fromEntries(
@@ -76,6 +76,22 @@ try {
   }
 
   const ok = (actual, what) => eq(actual, true, what)
+
+  for (const [name, before, after, count] of [
+    ['new file', '', 'first\nsecond', 1], ['empty working file', 'first\nsecond', '', 1],
+    ['insert first', 'two\n', 'one\ntwo\n', 1], ['delete last', 'one\ntwo', 'one\n', 1],
+    ['add final newline', 'last', 'last\n', 1], ['remove final newline', 'last\n', 'last', 1],
+    ['repeated context', 'a\n\n\nb\n', 'A\n\n\nB\n', 2],
+    ['both ends', 'one\ntwo\nthree\n', 'two\nthree\nfour\n', 2],
+    ['CRLF', 'first\r\nsecond\r\n', 'first\r\nSECOND', 1], ['both empty', '', '', 0],
+  ]) {
+    const old = normalizedText(before), current = normalizedText(after)
+    const edits = [...restoreRanges(bufferHunks(old, current), old, current).values()]
+    eq(edits.length, count, name + ' has one restore per change')
+    const restored = edits.reverse().reduce((s, edit) =>
+      s.slice(0, edit.from) + edit.insert + s.slice(edit.to), current)
+    eq(restored, old, name + ' restores the exact original characters')
+  }
 
   // --- the claim ---------------------------------------------------------------------------
 

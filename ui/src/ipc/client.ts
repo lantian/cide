@@ -485,6 +485,9 @@ export const pane = {
 // Named `windows`, not `window`: the singular would shadow the global inside this module,
 // and `setViewport` above genuinely needs `window.innerWidth`.
 export const windows = {
+  toggleZoom: (anchor: [number, number] | null) => invoke<boolean>('window_toggle_zoom', { anchor }),
+  isZoomed: () => invoke<boolean>('window_is_zoomed'),
+
   /**
    * `rect` is the pane's current pixel size, so the new window opens at the size the pane
    * already had rather than a fixed default — a wide terminal that reopens narrow reflows
@@ -1775,6 +1778,8 @@ export const git = {
    * refuses a mismatch, which is what stops a selection made while Claude was editing from
    * being applied to lines that have since moved.
    */
+  diffDocument: (project: ProjectId, repo: RepoId, tab: TabId, path: string, workingPath: string) =>
+    invoke<string>('git_diff_document', { project, repo, tab, path, workingPath }),
   diffFile: (project: ProjectId, repo: RepoId, path: string, side: DiffSide) =>
     invoke<FileDiff>('git_diff_file', { project, repo, path, side }),
 
@@ -1959,8 +1964,8 @@ export const file = {
     }),
 
   /** Record whether a file tab has unsaved edits. This is what draws the tab's dirty dot. */
-  setDirty: (projectId: ProjectId, id: TabId, dirty: boolean) =>
-    invoke<{ rev: number }>('tab_set_dirty', { project: projectId, tab: id, dirty }),
+  setDirty: (projectId: ProjectId, id: TabId, dirty: boolean, expectedPath?: string) =>
+    invoke<{ rev: number }>('tab_set_dirty', { project: projectId, tab: id, dirty, expectedPath }),
 
   /**
    * Open the three-pane conflict resolver for one path, or activate the tab already on it. (M20)
@@ -5864,5 +5869,48 @@ export const menuBar = {
   onRecentProjectRequested: (handler: (path: string) => void) =>
     listen<{ window: string; path: string }>('cide://recent-project-requested', (e) => {
       if (e.payload.window === windowLabel()) handler(e.payload.path)
+    }),
+}
+
+export const localReview = {
+  state: (project: ProjectId, repo: RepoId) =>
+    invoke<import('./generated').LocalReviewState>('git_review_state', { project, repo }),
+  note: (project: ProjectId, repo: RepoId, action: import('./generated').LocalNoteAction) =>
+    invoke<void>('git_review_note', { project, repo, action }),
+  launch: (project: ProjectId, repo: RepoId, harness: import('./generated').Harness, prompt: string) =>
+    invoke<RunId>('git_review_launch', { project, repo, harness, prompt }),
+  discuss: (project: ProjectId, repo: RepoId, id: string, body: string) =>
+    invoke<RunId | null>('git_review_discuss', { project, repo, id, body }),
+  onChanged: (handler: (repo: RepoId) => void) =>
+    listen<RepoId>('cide://local-review-changed', e => handler(e.payload)),
+}
+
+export type DiffNavigationSource =
+  | { kind: 'working'; repo: RepoId }
+  | { kind: 'commit'; repo: RepoId; oid: string }
+  | { kind: 'index'; repo: RepoId; tree: string }
+  | { kind: 'review'; review: string; sha: string; base: boolean }
+  | { kind: 'proposal'; text: string; original: boolean; request: string; oldPath?: string }
+
+export interface PreparedDiffSource {
+  project: ProjectId
+  root: string
+  path: string
+  lease: string | null
+}
+
+type TabReveal = { tab: TabId; line: number; column: number; endColumn: number }
+
+export const diffNavigation = {
+  prepare: (project: ProjectId, source: DiffNavigationSource, path: string, symbols: boolean) =>
+    invoke<PreparedDiffSource>('diff_navigation_prepare', { project, source, path, symbols }),
+  release: (lease: string) => invoke<void>('diff_navigation_release', { lease }),
+  open: (lease: string, path: string) => invoke<TabId>('diff_source_open', { lease, path }),
+  read: (tab: TabId) => invoke<string>('diff_source_read', { tab }),
+  reveal: (project: ProjectId, target: TabReveal) =>
+    invoke<void>('diff_source_reveal', { project, ...target }),
+  onReveal: (receive: (at: TabReveal) => void) =>
+    listen<TabReveal & { window: string }>('cide://diff-source-reveal', ({ payload }) => {
+      if (payload.window === windowLabel()) receive(payload)
     }),
 }

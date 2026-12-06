@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use cide_ipc::{SessionId, Theme, WindowLabel};
 use tauri::window::Color;
-use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 // Gated to match its only consumer, exactly. The sole use of `emit` in this module is
 // `emit::mouse_nav` inside `install_mouse_nav`, which is `cfg`-ed to the five targets that have a
@@ -32,6 +32,11 @@ use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewW
 ))]
 use crate::emit;
 use crate::workspace_state::WorkspaceState;
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod placement;
 
 /// `--bg` for each theme, as `tokens.css` defines it.
 ///
@@ -135,10 +140,8 @@ pub fn create_shell(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 /// no lookup finds: `app_get_bootstrap` falls back to an empty shell and the window paints
 /// nothing.
 ///
-/// `size` is a logical inner size to force after the build. `None` leaves whatever
-/// `tauri-plugin-window-state` restored in place, which is what a shell wants; a detached
-/// pane passes its measured rect, because that plugin keys every `pane:<uuid>` window on
-/// the one `pane` prefix and would otherwise give them all the size of the last one closed.
+/// A newly detached window passes its measured logical size. Restored windows use
+/// their saved geometry. macOS records it by window label and fits it to the display.
 pub fn create(
     app: &AppHandle,
     label: &WindowLabel,
@@ -275,13 +278,16 @@ pub fn create(
 
     let builder = WebviewWindowBuilder::new(app, label.as_str(), url)
         .title(os_title(title))
-        // We draw the titlebar ourselves — traffic lights, project tabs and the icon
-        // cluster all live in one 34px bar. The cost is that the window manager no longer
-        // provides resize borders, snap or double-click-to-maximize, so the frontend
-        // implements eight grips and `core:window:allow-start-resize-dragging` is granted.
-        .decorations(false)
         .inner_size(initial_width, initial_height)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT);
+
+    // Keep AppKit's titled, resizable window underneath our header. The webview occupies
+    // the whole frame and macos::attach hides the standard buttons before showing it.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
 
     // Not transparent: on Linux `transparent(true)` needs a running compositor and renders
     // opaque black or garbage without one. The frontend paints --bg.
@@ -304,7 +310,7 @@ pub fn create(
     // the value is set, not in what it ends up being. `background_color` below still runs on
     // every target, so the first-frame fill is unaffected.
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.transparent(false);
+    let builder = builder.decorations(false).transparent(false);
 
     let window = builder
         // The toolkit's own fill, for the frames between the window being mapped and the
@@ -318,23 +324,11 @@ pub fn create(
             Theme::Dark => BG_DARK,
             Theme::Light => BG_LIGHT,
         })
-        // Mapped immediately rather than hidden-then-shown on first paint.
-        //
-        // The hidden-then-reveal trick is the usual way to hide a mismatched first frame,
-        // and it is the right pattern on Windows and macOS. On Wayland it is actively
-        // broken: a surface that is never mapped is never *configured*, so it has no size
-        // — the window reported `visible=false outer=0x0` indefinitely, and because JS
-        // still runs in an unmapped webview the app looked alive while every PTY sat at
-        // the fallback 80x24 with no layout to measure.
-        //
-        // So there is nothing to hide behind and every frame has to be correct on its own.
-        // Three things make that true, in the order they paint: `background_color` above
-        // covers the pre-webview frames; `:root` in tokens.css is the LIGHT palette, which
-        // is the default, so a webview with no attribute yet is already right for most
-        // users; and `public/theme-boot.js` writes `data-theme=dark` from `?theme=` in
-        // <head>, before the first frame, for the users for whom it is not. No step waits
-        // on React.
-        .visible(true)
+        // macOS reveals the window after setting its frame and hiding the system buttons.
+        // Wayland must map immediately to receive its initial size. An unmapped window
+        // reports 0x0 and leaves its terminals at 80x24. The saved background color and
+        // theme-boot.js cover the first frame while the webview starts.
+        .visible(!cfg!(target_os = "macos"))
         // `CIDE_ON_TOP=1` keeps the window above others so a screenshot tool can see it.
         // Not a debugging hack: M3's acceptance test is a screenshot diff against the
         // design mock at 1440x900, and KDE's focus-stealing prevention means a
@@ -356,10 +350,13 @@ pub fn create(
         }
     });
 
+    #[cfg(not(target_os = "macos"))]
     if let Some((width, height)) = forced {
         // After build, so it wins over any geometry the window-state plugin restored.
-        let _ = window.set_size(LogicalSize::new(width, height));
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
     }
+    #[cfg(target_os = "macos")]
+    macos::attach(&window, forced.is_some())?;
 
     // Every window, shell and detached alike: the thumb buttons have to be taken off wry even in
     // a window that has nothing to navigate, or `window.history.back()` fires there — see

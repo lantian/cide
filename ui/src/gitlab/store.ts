@@ -1,3 +1,4 @@
+import type { LocalLaunch } from '@/gitReview/store'
 import { showOverlay } from '@/overlays/store'
 import { useSyncExternalStore } from 'react'
 import {
@@ -78,7 +79,7 @@ interface Snapshot {
   error: string | null
   revision: number
   /** The review the agent-review dialog is for. (M85) */
-  launch: string | null
+  launch: string | LocalLaunch | null
 }
 let snapshot: Snapshot = {
   board: {
@@ -432,7 +433,7 @@ export function showReviewInfo(
   showOverlay('gitlabInfo')
 }
 
-export function showLaunchReview(review: string) {
+export function showLaunchReview(review: string | LocalLaunch) {
   set({ launch: review })
   showOverlay('gitlabLaunch')
 }

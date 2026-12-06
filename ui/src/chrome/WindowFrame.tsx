@@ -1,24 +1,8 @@
-/**
- * Resize borders and double-click-to-maximize for an undecorated window.
- *
- * The window is built `decorations(false)` (ADR 0006) because the design draws its own
- * title bar. On Wayland that forfeits every service the window manager was providing for
- * free: resize borders, snap, double-click-to-maximize. This component hands them back by
- * covering the window's own perimeter with eight invisible grips.
- *
- * This file imports `@tauri-apps/api/window` directly, which no module except
- * `ipc/client.ts` is otherwise allowed to do. That rule governs the *command* surface —
- * the generated `invoke` wrappers whose wire types must stay in one place. Window
- * manipulation is not a command: routing it through the IPC client would mean inventing a
- * Rust handler that does nothing but call back into the same webview API. Please do not
- * "fix" this by adding one.
- *
- * There is deliberately no positioning here, matching the absent `.center()` in the Rust
- * builder: Wayland does not let a client place its own surface, so asking is ignored.
- */
+/** Window controls, custom title-bar gestures and compositor resize grips. */
 import { useSyncExternalStore } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { windows } from '@/ipc/client'
 import { guardUnlisten } from '@/ipc/unlisten'
 import { currentUserAgent, drawsOwnResizeGrips, isMacUserAgent } from './windowControls'
 import styles from './WindowFrame.module.css'
@@ -66,47 +50,43 @@ const CORNERS: readonly Grip[] = [
 /* ------------------------------------------------------------------ maximized state --- */
 
 /*
- * The maximized flag lives at module scope rather than in component state so that every
- * `useWindowChrome()` caller reads one value and the window keeps exactly one resize
- * listener and one delegated double-click listener no matter how many components subscribe.
- * Under StrictMode's deliberate double-mount that also means the listeners are torn down
- * and reattached once, not accumulated.
+ * All controls in a window share the zoom state and its geometry listeners. StrictMode's
+ * double-mount tears down the first subscription before attaching the next one.
  */
 let maximized = false
 const subscribers = new Set<() => void>()
-let unlistenResize: (() => void) | null = null
+const geometryListeners = new Set<() => void>()
+let zoomRequest = 0
 /* Bumped on every attach and detach so a slow `onResized` registration that lands after its
  * subscriber has gone can tell that it is stale and unlisten itself. */
 let generation = 0
 
-function emit(): void {
+function publishZoom(request: number, next: boolean): void {
+  if (request !== zoomRequest || next === maximized) return
+  maximized = next
   for (const notify of subscribers) notify()
 }
 
 async function refresh(): Promise<void> {
-  const next = await getCurrentWindow().isMaximized()
-  if (next === maximized) return
-  maximized = next
-  emit()
+  const request = ++zoomRequest
+  const next = isMacUserAgent(currentUserAgent())
+    ? await windows.isZoomed()
+    : await getCurrentWindow().isMaximized()
+  publishZoom(request, next)
 }
 
-/**
- * Maximize the window if it is restored, restore it if it is maximized.
- *
- * Stable identity across renders, so it is safe in a dependency array.
- *
- * This needs `core:window:allow-toggle-maximize` in every capability file, and it is a
- * *separate* permission from `allow-maximize` and `allow-unmaximize` — holding both of those
- * does not imply it. Tauri's injected drag script uses a different command,
- * `internal_toggle_maximize`, granted by `core:default`. That command checks
- * `is_maximizable` first, which is false for our borderless macOS window because tao
- * checks the native zoom button and there is none. This public command works without
- * that button, so the project tabs, zoom control and macOS header use it directly.
- */
-export async function toggleMaximize(): Promise<void> {
+/** The anchor is relative to the webview. AppKit converts it using the actual window
+ * frame, including when a Retina window straddles a display with a different scale. */
+export async function toggleMaximize(event?: MouseEvent): Promise<void> {
+  if (isMacUserAgent(currentUserAgent())) {
+    const anchor: [number, number] | null = event && event.detail > 0
+      ? [event.clientX / window.innerWidth, event.clientY / window.innerHeight]
+      : null
+    const request = ++zoomRequest
+    publishZoom(request, await windows.toggleZoom(anchor))
+    return
+  }
   await getCurrentWindow().toggleMaximize()
-  // The resize event covers this too, but the round trip is what the caller awaited, so the
-  // flag should be settled by the time the promise resolves.
   await refresh()
 }
 
@@ -114,7 +94,7 @@ export async function toggleMaximize(): Promise<void> {
  * Tauri's injected drag script toggles maximize on the second mousedown on Linux/Windows
  * and on the second mouseup on macOS (tauri 2.11.5, src/window/scripts/drag.js). These
  * helpers mirror its `isDragRegion` walk so the dblclick fallback does not toggle again.
- * On macOS we replace just that mouseup with the public command above; dragging is still
+ * On macOS we replace just that mouseup with the display-aware window action; dragging is still
  * owned by Tauri.
  *
  * The rule is narrower than "an ancestor has the attribute", which is why it is copied
@@ -192,20 +172,13 @@ function onMacHeaderMouseDown(event: MouseEvent): void {
 function onMacHeaderMouseUp(event: MouseEvent): void {
   const press = macDoubleClickPress
   macDoubleClickPress = null
-  if (
-    press === null ||
-    event.button !== 0 ||
-    event.detail !== 2 ||
-    event.clientX !== press.x ||
-    event.clientY !== press.y ||
-    !isWindowDragRegion(event)
-  ) {
-    return
-  }
-
-  // Prevent a second toggle if Tauri's internal command can also maximize this window.
+  if (event.button !== 0 || event.detail !== 2 || !isWindowDragRegion(event)) return
+  // Tauri remembers its last press coordinates even after a canceled double click.
+  // Consume the release in both cases so only this gesture can authorize a zoom.
   event.stopImmediatePropagation()
-  void toggleMaximize()
+  if (press && event.clientX === press.x && event.clientY === press.y) {
+    void toggleMaximize(event)
+  }
 }
 
 function onDocumentDoubleClick(event: MouseEvent): void {
@@ -223,18 +196,10 @@ function onDocumentDoubleClick(event: MouseEvent): void {
 
   if (tauriOwnsDoubleClick(event.composedPath())) return
 
-  void toggleMaximize()
+  void toggleMaximize(event)
 }
 
-/**
- * Close, minimize and zoom, delegated the same way the double-click handler is.
- *
- * The header draws the traffic lights but must not act on them: only `ipc/client.ts` may
- * import `@tauri-apps/api`, and window manipulation is not a command. So the header marks
- * each light with `data-window-button` and the behaviour lives here, with the rest of the
- * window handling. Without this the three most prominent controls in the app are focusable
- * buttons that do nothing.
- */
+/** Handles the window buttons in both the project and detached headers. */
 function onDocumentClick(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
@@ -251,7 +216,7 @@ function onDocumentClick(event: MouseEvent): void {
       void window.minimize()
       break
     case 'zoom':
-      void toggleMaximize()
+      void toggleMaximize(event)
       break
   }
 }
@@ -271,30 +236,18 @@ function attach(): void {
     document.addEventListener('mouseup', onMacHeaderMouseUp, true)
   }
 
-  void refresh()
-  void getCurrentWindow()
-    .onResized(() => {
-      void refresh()
-    })
-    .then((fn) => {
-      /*
-       * Guarded, because this is the branch that loses the registration race: `attach` and
-       * `detach` run back to back whenever the last subscriber goes and another arrives, and
-       * `else unlisten()` then fires at the earliest instant the handle exists — which is
-       * sometimes before the eval that registered it has run. See `ipc/unlisten.ts`; the
-       * `.catch` below never saw this one, because the rejection is the discarded result of
-       * the call rather than of the chain.
-       */
+  const win = getCurrentWindow()
+  const changed = () => { void refresh() }
+  const listen = (registration: Promise<() => void>) => {
+    void registration.then((fn) => {
       const unlisten = guardUnlisten(fn)
-      if (mine === generation) unlistenResize = unlisten
+      if (mine === generation) geometryListeners.add(unlisten)
       else void unlisten()
-    })
-    .catch(() => {
-      /* No window event stream means the flag stays at whatever the one-shot poll above read
-       * and only `toggleMaximize` moves it again. A maximize performed outside this app then
-       * goes unnoticed, and — because the grips are removed while the flag says maximized —
-       * a restore performed outside the app leaves them hidden until the next toggle. */
-    })
+    }).catch(() => { /* The window may already be closing. */ })
+  }
+  listen(win.onResized(changed))
+  if (isMacUserAgent(currentUserAgent())) listen(win.onMoved(changed))
+  void refresh()
 }
 
 function detach(): void {
@@ -304,8 +257,9 @@ function detach(): void {
   document.removeEventListener('mousedown', onMacHeaderMouseDown, true)
   document.removeEventListener('mouseup', onMacHeaderMouseUp, true)
   macDoubleClickPress = null
-  unlistenResize?.()
-  unlistenResize = null
+  ++zoomRequest
+  for (const unlisten of geometryListeners) unlisten()
+  geometryListeners.clear()
 }
 
 function subscribe(notify: () => void): () => void {
@@ -322,7 +276,7 @@ function getSnapshot(): boolean {
 }
 
 export interface WindowChrome {
-  /** Whether the window is currently maximized, tracked through the window's resize event. */
+  /** Whether the window currently fills its display's usable area. */
   isMaximized: boolean
   toggleMaximize: () => Promise<void>
 }
@@ -365,18 +319,8 @@ export function WindowFrame({ children }: WindowFrameProps) {
     void getCurrentWindow().startResizeDragging(direction)
   }
 
-  /*
-   * Grips are removed, not merely disabled, while maximized. Dragging the border of a
-   * maximized window on KDE leaves it in a half-maximized state that reports maximized but
-   * no longer fills the output, and nothing in the app can put it back.
-   *
-   * They are removed on macOS for the whole life of the window, for the reason
-   * `drawsOwnResizeGrips` states at length: `startResizeDragging` is unimplemented there and
-   * an undecorated NSWindow keeps its own edge resize, so drawing them takes a working gesture
-   * away and gives nothing back. Read from the user agent rather than from a command, matching
-   * the button layout beside it — the alternative costs an async round trip before the frame
-   * can render, and a frame of grips that eat the pointer is exactly what is being removed.
-   */
+  // AppKit provides native resize borders. On other platforms a maximized window's
+  // borders belong to the compositor until it has been restored.
   const platformResizes = !drawsOwnResizeGrips(currentUserAgent())
   const grips = isMaximized || platformResizes ? [] : [...EDGES, ...CORNERS]
 

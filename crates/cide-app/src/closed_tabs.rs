@@ -237,6 +237,7 @@ mod tests {
             peer_chat: None,
             project,
             kind: TabKind::Diff {
+                document: None,
                 spec: DiffSpec {
                     title: "d".into(),
                     old_path: PathBuf::from("a"),

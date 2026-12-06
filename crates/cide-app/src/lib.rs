@@ -303,6 +303,7 @@ pub fn run() {
     // The audit compares against a mock stated at 1440x900, and this plugin restores
     // whatever size the window was last left at — quietly measuring some other viewport and
     // still reporting PASS. A diagnostic run starts from the stated geometry instead.
+    #[cfg(not(target_os = "macos"))]
     let restore_geometry = std::env::var_os("CIDE_AUDIT").is_none();
 
     // Everything Tauri stores per application, moved onto the profile.
@@ -331,6 +332,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(image_snapshots::ImageSnapshots::default())
         .manage(cmd::compare_clipboard::Comparisons::default())
+        .manage(cmd::diff_navigation::Navigation::default())
         // `cide-ext://localhost/<marketplace>/<extension>/<path>`. Registered here rather than
         // in `setup`
         // because a scheme handler has to exist before the first webview is created — a window
@@ -350,6 +352,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(log_plugin());
 
+    #[cfg(not(target_os = "macos"))]
     if restore_geometry {
         builder = builder.plugin(
             tauri_plugin_window_state::Builder::default()
@@ -551,7 +554,12 @@ pub fn run() {
             cmd::git::git_conflict_unresolve,
             cmd::git::git_merge_continue,
             cmd::git::git_merge_abort,
+            cmd::file::git_diff_document,
             cmd::git::git_diff_file,
+            cmd::local_review::git_review_state,
+            cmd::local_review::git_review_note,
+            cmd::local_review::git_review_launch,
+            cmd::local_review::git_review_discuss,
             cmd::git::git_resolve_selection,
             cmd::git::git_stage,
             cmd::git::git_unstage,
@@ -609,6 +617,11 @@ pub fn run() {
             cmd::file::tab_reopen_file,
             cmd::file::terminal_open_path,
             cmd::file::tab_open_diff,
+            cmd::diff_navigation::diff_navigation_prepare,
+            cmd::diff_navigation::diff_navigation_release,
+            cmd::diff_navigation::diff_source_open,
+            cmd::diff_navigation::diff_source_read,
+            cmd::diff_navigation::diff_source_reveal,
             cmd::compare_clipboard::tab_open_clipboard_diff,
             cmd::compare_clipboard::clipboard_diff_content,
             cmd::compare_clipboard::shared_document_sync,
@@ -708,6 +721,8 @@ pub fn run() {
             cmd::window::window_set_mode,
             cmd::window::window_close,
             cmd::window::window_list,
+            cmd::window::window_is_zoomed,
+            cmd::window::window_toggle_zoom,
             cmd::window::window_set_awaiting,
             cmd::remote::remote_status,
             cmd::remote::remote_devices,
@@ -993,6 +1008,8 @@ pub fn run() {
                 // The announcement cache goes with it for the same reason: a stale entry
                 // would swallow the first real title of a window that reused the label.
                 tauri::WindowEvent::Destroyed => {
+                    window.app_handle().state::<lsp::DiagnosticsRegistry>().forget_window(window.label());
+                    window.app_handle().state::<cmd::diff_navigation::Navigation>().forget_window(window.label());
                     let label = cide_ipc::WindowLabel(window.label().to_string());
                     window.app_handle().state::<cmd::search::SearchRegistry>()
                         .cancel_search_window(window.label());
@@ -1005,6 +1022,8 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            windows::macos::load(app.handle());
             // Before any window exists, so the first mutation can already broadcast.
             app.state::<WorkspaceState>()
                 .attach_app(app.handle().clone());

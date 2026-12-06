@@ -9,6 +9,7 @@
  * The only genuinely local state is transient chrome: which overlay is open, whether a
  * splitter is mid-drag. Those never outlive the window and never need to agree with anyone.
  */
+import { fileDocumentPath } from '@/editor/fileDocument'
 import { registerLanguages } from '@/editor/languages'
 import { rememberSpawnPlan } from '@/layout/spawnPlans'
 import { reconcile, restack } from '@/keys/switcher'
@@ -218,7 +219,7 @@ async function tabCloseRisk(
     // Narrowed to this tab: the decision answers for the whole project, and listing a dirty
     // file from a tab that is not closing would be a dialog about work that is not at risk.
     unsaved: decision.unsaved.filter(u => u.tab === tab && !boot?.workspace.projects[project]?.tabs.some(t =>
-      t.id !== tab && (t.kind.kind === 'file' || t.kind.kind === 'clipboardDiff') && t.kind.path === u.path)),
+      t.id !== tab && u.path !== null && fileDocumentPath(t.kind) === u.path)),
     sessions: decision.blocking.filter((s) => bound.has(s.session)),
   }
 }
@@ -264,7 +265,7 @@ async function tabsCloseRisk(
   const decision = await appApi.quitRequested(project)
   return {
     unsaved: decision.unsaved.flatMap(u => {
-      const views = open.filter(t => (t.kind.kind === 'file' || t.kind.kind === 'clipboardDiff') && t.kind.path === u.path)
+      const views = open.filter(t => u.path !== null && fileDocumentPath(t.kind) === u.path)
       if (views.length === 0) return closing.has(u.tab) ? [u] : []
       if (views.some(t => !closing.has(t.id))) return []
       return [{ ...u, tab: views[0]!.id }]

@@ -2,8 +2,8 @@
  * The 34px app header: traffic lights, one tab per open project, the row controls and the
  * window actions.
  *
- * The window has no WM decorations, so this bar is the whole title bar — it is also the
- * only place a project can be switched, closed or opened.
+ * The header supplies the window controls and project tabs. On macOS it overlays the
+ * native title bar so AppKit can handle window edge resizing.
  *
  * Everything the layout audit measures is still pure: its four header measurements (`header`,
  * `projectTab`, `projectDot`, `projectPath`) are rendered from the props below, all of which
@@ -27,7 +27,7 @@ import { projectTabEntries } from './menuModel'
 import { ProjectMenu } from './ProjectMenu'
 import { SplitMenu } from './SplitMenu'
 import { currentUserAgent, windowControlLayout } from './windowControls'
-import { toggleMaximize } from './WindowFrame'
+import { toggleMaximize, useWindowChrome } from './WindowFrame'
 import { Icon } from '@/icons/Icon'
 
 import styles from './AppHeader.module.css'
@@ -254,7 +254,7 @@ const CONTROLS = windowControlLayout(currentUserAgent())
 const LIGHTS = {
   close: { variant: 'close', title: 'Close window' },
   minimize: { variant: 'minimize', title: 'Minimize window' },
-  zoom: { variant: 'zoom', title: 'Zoom window' },
+  zoom: { variant: 'zoom', title: 'Maximize window' },
 } as const
 
 /**
@@ -276,6 +276,7 @@ const LIGHTS = {
  * how one of the two stops matching the `data-window-button` contract.
  */
 export function WindowLights() {
+  const { isMaximized } = useWindowChrome()
   return (
     <div
       className={`${styles.lights} ${CONTROLS.side === 'right' ? styles.lightsRight : ''}`}
@@ -291,7 +292,8 @@ export function WindowLights() {
           className={`${styles.light} ${styles[LIGHTS[id].variant]}`}
           data-window-button={id}
           data-audit="trafficLight"
-          title={LIGHTS[id].title}
+          aria-pressed={id === 'zoom' ? isMaximized : undefined}
+          title={id === 'zoom' && isMaximized ? 'Restore window' : LIGHTS[id].title}
         />
       ))}
     </div>
@@ -368,7 +370,7 @@ interface ProjectTabItemProps {
 function onTabDoubleClick(event: React.MouseEvent<HTMLDivElement>): void {
   const target = event.target
   if (target instanceof Element && target.closest(`.${styles.tabClose}`) !== null) return
-  void toggleMaximize()
+  void toggleMaximize(event.nativeEvent)
 }
 
 function ProjectTabItem({ project, active, onActivate, onClose }: ProjectTabItemProps) {

@@ -29,10 +29,12 @@
  * With `?git-story=<name>` on the URL it renders a fixture instead of talking to Rust —
  * `mock`, `guard`, `multi`, `empty`. See `fixture.ts` for why that exists.
  */
-import { Button } from '@/kit/components/Button'
+import { Button, IconButton } from '@/kit/components/Button'
 import { Banner } from '@/kit/components/Feedback'
+import { Dialog } from '@/kit/components/Overlay'
 import { PanelHeader, Tabs } from '@/kit/components/Surface'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Modal } from '@/overlays/ModalShell'
 import type { ProjectId, RepoId, WorktreeInfo } from '@/ipc/client'
 import { WorktreeSelect } from '@/chrome/WorktreeSelect'
 import type { IconTheme } from '@/icons/iconFor'
@@ -47,13 +49,46 @@ import { MergeBar } from './MergeBar'
 import { ShelfList } from './ShelfList'
 import { Toolbar } from './Toolbar'
 import { allRepos, canCommit, repoOf, summarize } from './model'
+import type { RepoView } from './types'
 import { useGitDiffTabOpen } from './openDiffTabs'
 import type { GitPanelActions, GitPanelModel } from './useGitPanel'
 import { Icon } from '@/icons/Icon'
+import { DraftCard } from '@/gitlab/Drafts'
+import { reviewKey, revealNote, reviewError, showLocalReview, stateOf, useLocalReviews } from '@/gitReview/store'
+import reviewStyles from '@/gitReview/LocalReview.module.css'
 
 import styles from './GitPanel.module.css'
 
-type PanelTab = 'commit' | 'shelf'
+type PanelTab = 'commit' | 'shelf' | 'notes'
+
+function ReviewLauncher({ project, repos, target }: {
+  project: ProjectId | null; repos: readonly RepoView[]; target: RepoId | undefined
+}) {
+  const [choosing, setChoosing] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const ready = repos.filter(repo => stateOf(project, repo.id))
+  const canReview = target ? ready.some(repo => repo.id === target) : ready.length > 0
+  function dismiss() {
+    setChoosing(false)
+    trigger.current?.focus()
+  }
+  return <>
+    <IconButton ref={trigger} icon="eye" label="Review with an agent" disabled={!canReview}
+      onClick={() => target ? showLocalReview(project, target) : setChoosing(true)} />
+    {choosing && <Modal onDismiss={dismiss}>
+      <Dialog title="Choose a repository to review" width="narrow" onClose={dismiss}
+        onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); dismiss() } }}>
+        <div className={reviewStyles.list}>
+          {repos.map(repo => <Button key={repo.id} icon="git-branch" variant="quiet" title={repo.root}
+            autoFocus={repo === ready[0]} disabled={!ready.includes(repo)}
+            onClick={() => { setChoosing(false); showLocalReview(project, repo.id) }}>
+            {repos.some(other => other !== repo && other.name === repo.name) ? repo.root : repo.name}
+          </Button>)}
+        </div>
+      </Dialog>
+    </Modal>}
+  </>
+}
 
 /** The two halves of a `useContextMenu` handle, threaded down from the host. */
 export interface TreeMenu {
@@ -144,6 +179,22 @@ export function GitPanelView({
   const summary = useMemo(() => summarize(git.picked), [git.picked])
   const hasSelection = git.picked.length > 0
   const repos = useMemo(() => allRepos(git.view), [git.view])
+  const reviewRevision = useLocalReviews(git.story ? null : project, repos.map(r => r.id))
+  const reviewRepo = repos.length === 1 ? repos[0]?.id : git.current ? git.rows.find(row => row.id === git.current)?.repo : undefined
+  const [fileNotes, setFileNotes] = useState<{repo: RepoId; path: string} | null>(null)
+  const reviewNotes = useMemo(() => repos.flatMap(repo => (stateOf(project, repo.id)?.notes ?? [])
+    .map(note => ({ repo: repo.id, note }))), [project, repos, reviewRevision])
+  const counts = useMemo(() => {
+    const byFile = new Map<string, number>()
+    for (const { repo, note } of reviewNotes) {
+      const paths = new Set([note.draft.path, ...note.locations.map(l => l.path)])
+      for (const path of paths) if (path) {
+        const key = `${repo}/${path}`
+        byFile.set(key, (byFile.get(key) ?? 0) + 1)
+      }
+    }
+    return byFile
+  }, [reviewNotes])
   // Amend needs a commit to amend. On an unborn branch there is none, and the checkbox is
   // disabled rather than removed so its absence is explicable.
   const canAmend = repos.some((r) => !r.branch.unborn)
@@ -166,15 +217,10 @@ export function GitPanelView({
           tree's own rows carry it instead. */}
       <PanelHeader
         title="Git"
-        tools={
-          /*
-           * With agent checkouts to choose from the readout becomes a selector: its trigger
-           * still names the branch shown, and choosing a checkout re-points every row, stage
-           * and commit below at that working tree and nothing else. The project's row names the
-           * project's branch — read from the view while it is the one shown, since that is
-           * fresher than the host's copy.
-           */
-          worktrees.length > 0 && onSelectWorktree !== undefined ? (
+        tools={<>
+          <ReviewLauncher project={git.story ? null : project} repos={repos} target={reviewRepo} />
+          {/* The selector reads the current branch from this checkout's view when available. */}
+          {worktrees.length > 0 && onSelectWorktree !== undefined ? (
             <WorktreeSelect
               audit="gitWorktree"
               worktrees={worktrees}
@@ -191,20 +237,21 @@ export function GitPanelView({
               <Icon name="git-branch" size={0} />
               <span className={styles.branchName}>{repos[0].branch.head}</span>
             </span>
-          ) : undefined
-        }
+          ) : null}
+        </>}
       />
       <Tabs
         label="Git"
         value={tab}
-        onChange={setTab}
+        onChange={t => { setTab(t); setFileNotes(null) }}
         tabs={[
           { value: 'commit', label: 'Commit' },
           { value: 'shelf', label: 'Shelf' },
+          { value: 'notes', label: reviewNotes.length ? `Notes (${reviewNotes.length})` : 'Notes' },
         ]}
       />
 
-      <Toolbar
+      {tab !== 'notes' && <Toolbar
         stagingArea={git.stagingArea}
         hasSelection={hasSelection}
         onRefresh={git.refresh}
@@ -226,7 +273,7 @@ export function GitPanelView({
             // — rather than guessing the first root.
             {})}
         repoCount={repos.length}
-      />
+      />}
 
       {git.story && (
         <div data-audit="gitStoryNote">
@@ -268,9 +315,18 @@ export function GitPanelView({
         </div>
       )}
 
-      <div className={styles.body} role="tabpanel" aria-label={tab === 'commit' ? 'Commit' : 'Shelf'}>
+      <div className={styles.body} role="tabpanel" aria-label={tab === 'commit' ? 'Commit' : tab === 'notes' ? 'Notes' : 'Shelf'}>
         {tab === 'commit' ? (
           <ChangesTree
+            noteBadge={row => {
+              const path = row.entry?.path
+              const count = counts.get(`${row.repo}/${path}`)
+              if (!path || !count) return null
+              return <Button size="sm" variant="quiet" icon="pencil" aria-label={`${count} review note${count === 1 ? '' : 's'} on ${path}`}
+                onPointerDown={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} onMouseUp={e => e.stopPropagation()}
+                onKeyDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); setFileNotes({ repo: row.repo, path }); setTab('notes') }}>{count}</Button>
+            }}
             rows={git.rows}
             view={git.view}
             selected={git.selected}
@@ -305,6 +361,18 @@ export function GitPanelView({
             onContextMenu={treeMenu?.onContextMenu}
             menu={treeMenu?.menu}
           />
+        ) : tab === 'notes' ? (
+          <div className={reviewStyles.list}>
+            {fileNotes && <Button size="sm" variant="link" onClick={() => setFileNotes(null)}>All notes</Button>}
+            {repos.map(r => reviewError(project, r.id) && <span role="alert" key={r.id}>{reviewError(project, r.id)}</span>)}
+            {reviewNotes.length === 0 && <span>No review notes.</span>}
+            {project && reviewNotes.filter(({ repo, note }) => !fileNotes || repo === fileNotes.repo &&
+              (note.draft.path === fileNotes.path || note.locations.some(l => l.path === fileNotes.path))).map(({ repo, note }) => (
+              <DraftCard key={note.draft.id} review={reviewKey(repo)} draft={note.draft}
+                local={{ project, repo, location: note.locations[0], outdated: note.draft.path !== null && !note.locations.length,
+                  reveal: note.locations.length ? () => revealNote({ project, repo }, note) : undefined }} />
+            ))}
+          </div>
         ) : (
           <ShelfList
             entries={git.shelf}

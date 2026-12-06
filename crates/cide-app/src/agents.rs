@@ -1220,6 +1220,7 @@ pub enum RunPurpose {
     Work(WorkOptions),
     MrReview {
         review: String,
+        local: Option<Arc<cide_git::review::Snapshot>>,
         /// The review checkout the child stands in.
         cwd: PathBuf,
         /// The role's whole brief, composed by the launcher for the harness it chose.
@@ -3516,6 +3517,29 @@ impl AgentRegistry {
             });
         }
         Ok(run)
+    }
+
+    pub fn local_review_snapshots(&self, root: &std::path::Path) -> Vec<uuid::Uuid> {
+        self.inner
+            .lock()
+            .runs
+            .values()
+            .filter_map(|run| match &run.purpose {
+                RunPurpose::MrReview { local: Some(s), .. }
+                    if s.root == root
+                        && !matches!(
+                            run.state,
+                            RunState::Finished { .. }
+                                | RunState::Cancelled { .. }
+                                | RunState::Failed { .. }
+                                | RunState::Interrupted
+                        ) =>
+                {
+                    Some(s.id)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn review_runs(&self, review: &str) -> Vec<(ProjectId, RunId)> {

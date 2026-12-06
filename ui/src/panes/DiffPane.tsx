@@ -12,7 +12,7 @@
  * render it, and so the broker id it echoes back is the caller's concern rather than this
  * component's.
  */
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import { history, historyKeymap } from '@codemirror/commands'
 import { EditorState } from '@codemirror/state'
@@ -28,9 +28,13 @@ import { lineEditKeymap } from '@/editor/editorKeys'
 import type { DiffView } from '@/ipc/client'
 import { Icon } from '@/icons/Icon'
 
+import DiffCodeNavigation from './DiffCodeNavigation'
+import type { DiffDocuments } from './diffNavigationModel'
 import styles from './DiffPane.module.css'
 
 export interface DiffPaneProps {
+  project?: string | undefined
+  visible?: boolean | undefined
   requestId: string
   oldPath: string
   newPath: string
@@ -161,6 +165,7 @@ function pathLabel(oldPath: string, newPath: string): ReactNode {
 }
 
 export function DiffPane({
+  project, visible = true,
   requestId,
   oldPath,
   newPath,
@@ -170,7 +175,16 @@ export function DiffPane({
   onAcceptAsProposed,
   onReject,
 }: DiffPaneProps): ReactNode {
+  const documents = useMemo<DiffDocuments>(() => at => {
+    const path = at.side === 'old' ? oldPath : newPath
+    if (!path || !at.document) return null
+    const text = at.document.toString()
+    return { path, text, source: { kind: 'proposal', original: at.side === 'old', text, request: requestId,
+      ...(at.side === 'new' && oldPath !== newPath && oldPath ? { oldPath } : {}) } }
+  }, [requestId, oldPath, newPath])
+  const [navHost, setNavHost] = useState<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const attachHost = useCallback((el: HTMLDivElement | null) => { hostRef.current = el; setNavHost(el) }, [])
   /**
    * The editor whose buffer Accept sends.
    *
@@ -363,7 +377,8 @@ export function DiffPane({
           // caret in a document that cannot be changed.
           a: {
             doc: docs.original,
-            extensions: [...shared, EditorState.readOnly.of(true), EditorView.editable.of(false)],
+            extensions: [...shared, EditorState.readOnly.of(true), EditorView.editable.of(false),
+              EditorView.contentAttributes.of({ tabindex: '0' })],
           },
           b: { doc: startDoc, extensions: shared },
           parent: host,
@@ -491,7 +506,9 @@ export function DiffPane({
         )}
       </header>
 
-      <div className={styles.body} ref={hostRef}>
+      {project && !plain && <DiffCodeNavigation project={project} root={navHost}
+        documents={documents} visible={visible} />}
+      <div className={styles.body} ref={attachHost}>
         {plain ? (
           <div className={styles.oversize}>
             <div className={styles.oversizeCount}>

@@ -36,6 +36,7 @@ import {
   file as fileApi,
   type ProjectId,
   type UsagesAnswer,
+  type Usage,
 } from '@/ipc/client'
 import { describe, notify } from '@/chrome/notices'
 import { closeOverlay, showOverlay, useOverlays } from '@/overlays/store'
@@ -172,6 +173,10 @@ export function cachedResolution(
  * caller of this either draws nothing or shows a sentence, and neither has anywhere to put an
  * exception.
  */
+export function probePosition(project: ProjectId, path: string, line: number, column: number, timeout = CLICK_TIMEOUT_MS) {
+  return diagnosticsApi.probe(project, path, line, column, timeout)
+}
+
 export function resolveWord(
   project: ProjectId,
   path: string,
@@ -189,8 +194,7 @@ export function resolveWord(
   // answer for a click, which would otherwise inherit a `Timeout` it never agreed to.
   if (running !== undefined && wantMs <= HOVER_TIMEOUT_MS) return running
 
-  const asking = diagnosticsApi
-    .probe(project, path, word.line, word.column, wantMs)
+  const asking = probePosition(project, path, word.line, word.column, wantMs)
     .then((answer): Resolution => {
       const resolution: Resolution = {
         kind: answer.kind as ProbeKind,
@@ -439,7 +443,10 @@ export function goToImplementation(
  * `goToDefinition.ts` spends a paragraph on. The parts that legitimately differ are the request,
  * the wording, and what an empty answer means, and those are the parameters.
  */
-function locationQuery(spec: {
+export function locationQuery(spec: {
+  openResult?: (row: Usage) => void
+  current?: () => boolean
+  report?: (message: string) => void
   project: ProjectId
   path: string
   line: number
@@ -455,12 +462,12 @@ function locationQuery(spec: {
   failureLead: string
 }): void {
   const { project, name, kind } = spec
-  const generation = beginUsages(project, name, kind)
+  const generation = beginUsages(project, name, kind, spec.openResult)
 
   const grace = setTimeout(() => {
     // Only if it is still the search we started, and still running. Otherwise this is a popup
     // opening over whatever the user did in the meantime.
-    if (isCurrentUsages(generation)) showOverlay('usages')
+    if (isCurrentUsages(generation) && spec.current?.() !== false) showOverlay('usages')
   }, GRACE_MS)
 
   void spec
@@ -477,7 +484,9 @@ function locationQuery(spec: {
        */
       if (!isCurrentUsages(generation)) return
 
+      if (spec.current?.() === false) { dismiss(); return }
       if (answer.kind === 'unavailable') {
+        if (spec.report) { dismiss(); spec.report(answer.reason); return }
         // Kept on screen rather than turned into a toast: the popup is already up by now in every
         // case where the wait was long enough to matter, and moving the explanation to the corner
         // would leave an empty modal behind it.
@@ -504,6 +513,7 @@ function locationQuery(spec: {
         // Reveal first, open second — `jumpTo`'s own contract. `endColumn` because a references
         // range *is* the occurrence, unlike a definition's, so selecting it is what makes "this is
         // the usage I sent you to" visible.
+        if (spec.openResult) { spec.openResult(only); return }
         jumpTo(project, {
           path: only.path,
           line: only.line,
@@ -522,7 +532,10 @@ function locationQuery(spec: {
     .catch((error: unknown) => {
       clearTimeout(grace)
       if (!isCurrentUsages(generation)) return
-      reportLocationFailure(`${spec.failureLead} failed: ${describe(error)}`)
+      if (spec.current?.() === false) { dismiss(); return }
+      const message = `${spec.failureLead} failed: ${describe(error)}`
+      if (spec.report) { dismiss(); spec.report(message) }
+      else reportLocationFailure(message)
     })
 }
 

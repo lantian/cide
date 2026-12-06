@@ -74,6 +74,27 @@ pub fn editor_reveal(
     }
 }
 
+pub const DIFF_SOURCE_REVEAL: &str = "cide://diff-source-reveal";
+
+pub fn diff_source_reveal(
+    app: &AppHandle,
+    window: &cide_ipc::WindowLabel,
+    tab: cide_ipc::TabId,
+    line: u32,
+    column: u32,
+    end_column: u32,
+) {
+    if let Err(error) = app.emit_to(
+        window.0.as_str(),
+        DIFF_SOURCE_REVEAL,
+        serde_json::json!({
+            "window": window.0, "tab": tab, "line": line, "column": column, "endColumn": end_column,
+        }),
+    ) {
+        tracing::debug!(%error, "diff source reveal reached no window");
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceChanged {
@@ -1436,6 +1457,11 @@ pub fn gitlab_changed(app: &AppHandle, board: &cide_ipc::gitlab::GitLabBoard) {
 ///
 /// Not folded into [`GITLAB_CHANGED`]: that one's payload is the board, and a board with an
 /// unchanged revision is one the panel is right to treat as nothing new.
+pub const LOCAL_REVIEW_CHANGED: &str = "cide://local-review-changed";
+pub fn local_review_changed(app: &AppHandle, repo: cide_ipc::RepoId) {
+    let _ = app.emit(LOCAL_REVIEW_CHANGED, repo);
+}
+
 pub const GITLAB_DRAFTS_CHANGED: &str = "cide://gitlab-drafts-changed";
 pub fn gitlab_drafts_changed(app: &AppHandle, review: &str) {
     let _ = app.emit(GITLAB_DRAFTS_CHANGED, review);

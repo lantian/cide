@@ -22,8 +22,8 @@
  *     `trafficLight` rules — width, height, sibling gap — depends on which side they are on.
  *   - that native window commands succeed. DOM tests verify the calls and event ordering,
  *     but a missing capability or an AppKit failure requires a real application window.
- *   - that AppKit really does resize a borderless window by its edges. That is the claim the
- *     macOS branch rests on and it needs a Mac; see README's Platforms section.
+ *   - that AppKit resizes the titled window at its edges, including after a display change.
+ *     The hardware scenarios are in docs/platforms.md.
  *
  * Run: `pnpm --dir ui run check:window-controls`
  */

@@ -52,6 +52,7 @@
  * command the palette offers. Two derivations would be two answers.
  */
 import { useWorkspace } from '@/store/workspace'
+import { focusedDiffTarget } from '@/panes/diffCommandTarget'
 import { registeredBuffers } from '@/editor/openBuffers'
 import { isComposePath } from '@/chrome/composeModel'
 import { drawingKindFor } from '@/panes/excalidrawKinds'
@@ -87,6 +88,7 @@ export const HOST_FLAGS = [
 
 /** Flags derived from the workspace and the focused editor surface. */
 export const DERIVED_FLAGS = [
+  'diffCodeFocused',
   'gitlabReviewActive',
   'paneFocused',
   'claudePaneFocused',
@@ -135,6 +137,7 @@ export function deriveContext(boot: Bootstrap | null): KeyContext {
   const drawing = kind === 'editor' && focusedPath !== null && drawingKindFor(focusedPath) !== null
 
   return {
+    diffCodeFocused: focusedDiffTarget() !== null,
     gitlabReviewActive: kind === 'diff' && focused?.tab.kind.kind === 'diff' && focused.tab.kind.spec.origin.kind === 'gitLab',
     paneFocused: focused !== null,
     claudePaneFocused: !embeddedEditor && kind === 'claude',

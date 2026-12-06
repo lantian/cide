@@ -113,6 +113,7 @@ import {
   type TabId,
 } from '@/ipc/client'
 import { focusedCaret, focusedFolds, focusedFormat, focusedWord } from '@/editor/caretTrack'
+import { focusedDiffTarget } from '@/panes/diffCommandTarget'
 import { focusedChangeNav } from '@/panes/changeNav'
 import { formatDocument } from '@/editor/formatDocument'
 import { goToDefinition } from '@/editor/goToDefinition'
@@ -1863,6 +1864,8 @@ export function createDispatcher(deps: DispatchDeps): (command: string, args: un
       }
 
       case 'navigate.definition': {
+        const diff = focusedDiffTarget()
+        if (diff) return diff.run('definition')
         /*
          * Unlike its neighbours below this one *does* go to Rust, because resolution is the
          * language server's and nothing cached can answer it. That is also why the `when` clause
@@ -1905,6 +1908,8 @@ export function createDispatcher(deps: DispatchDeps): (command: string, args: un
       }
 
       case 'navigate.usages': {
+        const diff = focusedDiffTarget()
+        if (diff) return diff.run('usages')
         /*
          * ⌥F7, and the escape hatch for the day Ctrl+click's discriminator guesses wrong.
          *
@@ -1931,6 +1936,8 @@ export function createDispatcher(deps: DispatchDeps): (command: string, args: un
       }
 
       case 'navigate.implementation': {
+        const diff = focusedDiffTarget()
+        if (diff) return diff.run('implementation')
         /*
          * Ctrl+Alt+B — the concrete thing, as opposed to the declaration. (M18)
          *

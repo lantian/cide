@@ -99,9 +99,9 @@ pub use settings_ops::{
 pub use theme::{BUILTIN_SCHEME, ColorScheme, SCHEME_SURFACE, SCHEME_TOKENS, scheme_roles};
 pub use update::{UpdateCheck, UpdateInfo, UpdateProgress};
 pub use workspace::{
-    DiffAnswer, DiffOrigin, DiffSpec, Direction, DockAnchor, DockSibling, HistoryTab, LayoutNode,
-    LogLineDetail, MAX_RATIO, MIN_RATIO, Pane, PaneOrigin, PaneTree, Project, ProjectRoot,
-    RecentEntry, RecentProject, SettingsSection, SpecSubject, TOOL_WINDOW_MAX_HEIGHT,
+    DiffAnswer, DiffDocument, DiffOrigin, DiffSpec, Direction, DockAnchor, DockSibling, HistoryTab,
+    LayoutNode, LogLineDetail, MAX_RATIO, MIN_RATIO, Pane, PaneOrigin, PaneTree, Project,
+    ProjectRoot, RecentEntry, RecentProject, SettingsSection, SpecSubject, TOOL_WINDOW_MAX_HEIGHT,
     TOOL_WINDOW_MIN_HEIGHT, Tab, TabKind, ToolWindowState, UntitledFileType, WindowRole, Workspace,
     untitled_document_key,
 };

@@ -184,12 +184,6 @@ try {
       // the reason above it — a wrong answer here throws nothing, looks right on screen, and is
       // reported by the user's compiler (Godot refuses a file that mixes tabs and spaces).
       'src/editor/indentDetect.ts',
-      // M17, section 12: the editor's key bindings, as data. Not import-free — it imports the
-      // two CodeMirror packages whose commands it names — but deliberately import-*light*, and
-      // that is the point: `find.ts` and `EditorSurface.tsx` cannot be required (a CSS module
-      // and React respectively), so bindings living in them can only ever be regexed. These can
-      // be loaded, folded into the composed keymap below, and resolved by identity.
-      'src/editor/editorKeys.ts',
       '--outDir', out,
       '--rootDir', 'src',
       // CommonJS, and this is load-bearing twice over. `languages.ts` reaches its grammars
@@ -232,6 +226,8 @@ try {
     [
       'node_modules/typescript/bin/tsc',
       'src/editor/folding.ts',
+      // The search-panel binding reads the focused element when invoked.
+      'src/editor/editorKeys.ts',
       '--outDir', out,
       '--rootDir', 'src',
       '--module', 'commonjs',
@@ -3894,12 +3890,13 @@ try {
        * It changed no existing answer here — nothing else in the composed keymap is claimed
        * twice — which is the other half of why it was safe to have been wrong.
        */
-      const claimedOn = (platform, bindings = composed) => {
+      const claimedOn = (platform, bindings = composed, scope = 'editor') => {
         const claimed = new Map()
         const keep = (chord, run) => {
           if (!claimed.has(chord)) claimed.set(chord, run)
         }
         for (const b of bindings) {
+          if (!(b.scope ?? 'editor').split(' ').includes(scope)) continue
           const spelling = b[platform] ?? b.key
           if (spelling === undefined) continue
           if (b.run) keep(normalizeChord(spelling, platform), b.run)
@@ -3922,6 +3919,11 @@ try {
       // The expansion is only worth anything if it reproduces bindings we know are there.
       eq(linux.get('Ctrl-f')?.name, 'openSearchPanel', 'the expansion finds Mod-f on Linux')
       eq(mac.get('Meta-f')?.name, 'openSearchPanel', 'and ⌘F on macOS')
+      for (const platform of ['linux', 'win']) {
+        const panel = claimedOn(platform, composed, 'search-panel')
+        eq(panel.get('Ctrl-f')?.name, 'openSearchPanel', `Ctrl+F refocuses Find on ${platform}`)
+        ok(!panel.has('Meta-f'), `the macOS Find shortcut is absent on ${platform}`)
+      }
       eq(
         mac.get('Shift-Meta-ArrowUp')?.name,
         'selectDocStart',
@@ -6073,7 +6075,7 @@ try {
         'and bumps the generation, which is what makes a cancelled search silent rather than a toast',
       )
       ok(
-        /useEffect\(\(\) => cancelUsages, \[\]\)/.test(
+        /return \(\) => \{\s*mounted\.current = false[\s\S]*?if \(!mounted\.current && useUsages\.getState\(\)\.generation === generation\) cancelUsages\(\)/.test(
           strip(readFileSync('src/overlays/UsagesPopup.tsx', 'utf8')),
         ),
         'the popup cancels on unmount — the project closing under a running search has no other ' +

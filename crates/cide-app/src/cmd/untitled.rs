@@ -202,13 +202,11 @@ fn save_draft(
         .projects
         .values()
         .flat_map(|project| &project.tabs)
-        .any(|tab| match &tab.kind {
-            TabKind::File { path: open, .. } | TabKind::ClipboardDiff { path: open, .. } => {
-                open == path
-                    || open == &resolved
-                    || open.canonicalize().is_ok_and(|open| open == resolved)
-            }
-            _ => false,
+        .filter_map(|tab| tab.kind.file_document())
+        .any(|(open, _)| {
+            open == path
+                || open == &resolved
+                || open.canonicalize().is_ok_and(|open| open == resolved)
         })
     {
         return Err(CoreError::Io(

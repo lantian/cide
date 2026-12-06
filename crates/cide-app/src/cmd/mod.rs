@@ -9,6 +9,7 @@ pub mod app;
 pub mod clipboard;
 pub mod compare_clipboard;
 pub mod diag;
+pub mod diff_navigation;
 pub mod file;
 pub mod git;
 pub mod lifecycle;
@@ -95,6 +96,7 @@ pub mod spec;
 pub mod spec_sessions;
 
 pub mod gitlab;
+pub mod local_review;
 
 pub mod peer_chat;
 

@@ -95,10 +95,13 @@
  * split the free space between them and end up floating apart in the middle of the bar.
  */
 .controls {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-1) var(--sp-3);
   margin-left: auto;
   padding-left: var(--sp-4);
 }
@@ -335,9 +338,8 @@
  * blob — would push its column past half the pane and shove the other side off screen. With a
  * zero minimum the columns stay even and the line wraps inside its own cell.
  */
-.splitBody {
-  flex: 1;
-  min-height: 0;
+.splitBody,
+.splitFind {
   display: grid;
   /*
    * Three tracks since M25: the two documents and the connector between them. (M25)
@@ -352,6 +354,14 @@
    * ribbons start to look like a third column with content in it.
    */
   grid-template-columns: minmax(0, 1fr) var(--w-diff-connector) minmax(0, 1fr);
+}
+
+.splitFind > [data-find-side='old'] { grid-column: 1; }
+.splitFind > [data-find-side='new'] { grid-column: 3; }
+
+.splitBody {
+  flex: 1;
+  min-height: 0;
   font-family: var(--font-mono);
   font-size: var(--fs-ui-12);
   line-height: 1.45;
@@ -876,3 +886,102 @@
 .reviewLine:hover, .reviewLine[aria-pressed='true'] { color: var(--accent); background: var(--sel); }
 
 .reviewAnnotation { white-space: normal; font-family: var(--font-ui, sans-serif); color: var(--text); background: var(--panel); padding: 8px 12px; overflow-wrap: anywhere; min-width: 0; }
+
+.viewport {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.viewport > :first-child { min-width: 0; flex: 1; }
+.viewport[data-split='true'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.viewport > .splitFind { grid-area: 1 / 1; }
+.viewport > .splitBody { grid-area: 2 / 1; }
+.viewport > .overview { grid-area: 2 / 2; }
+.overview {
+  flex: none;
+  position: relative;
+  width: 8px;
+  background: var(--chrome);
+}
+.overviewMark {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 5px;
+  padding: 0;
+  border: 0;
+  background: var(--green);
+  cursor: pointer;
+}
+.overviewMark[data-kind='del'] { background: var(--red); }
+.overviewMark[data-kind='pair'] { background: linear-gradient(90deg, var(--red) 50%, var(--green) 50%); }
+.overviewMark:is(:hover, :focus-visible) { outline: 1px solid var(--text-hi); z-index: 1; }
+.searchMatch { color: inherit; background: color-mix(in srgb, var(--accent-dim) 45%, transparent); }
+.searchMatch[data-active='true'] { box-shadow: var(--focus-inset); }
+
+.connector [data-restore-run] {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  width: min(100%, 1.5em);
+  height: 1.45em;
+  padding: 0;
+  background: var(--chrome);
+  color: var(--text-hi);
+}
+.connector [data-restore-run][hidden] { display: none; }
+
+.editColumn {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  --edit-checkbox: 0px;
+  --edit-blame: 0px;
+  --edit-numbers: 10ch;
+}
+.editColumn[data-boxed='true'] { --edit-checkbox: 16px; }
+.editColumn[data-blamed='true'] { --edit-blame: var(--blame-col); }
+.editColumn[data-layout='split'] { --edit-numbers: 5ch; }
+.editHost { height: 100%; }
+.editColumn .editHost :global(.cm-scroller) {
+  margin: 0;
+  font: var(--fs-ui-12)/1.45 var(--font-mono);
+}
+.editColumn .editHost :global(.cm-content) { padding: 0; }
+.editColumn .editHost :global(.cm-gutters),
+.editColumn .editHost :global(.cm-cide-minimap) { display: none; }
+.editColumn .editHost :global(.cm-line) {
+  position: relative;
+  padding: 0 var(--sp-4) 0 calc(var(--edit-numbers) + var(--edit-checkbox) + var(--edit-blame) + 2ch);
+}
+.editGutter {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: grid;
+  align-items: start;
+  grid-template-columns: var(--edit-grid);
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.editColumn {
+  --edit-grid: 5ch 5ch 2ch;
+}
+.editColumn[data-boxed='true'] { --edit-grid: 16px 5ch 5ch 2ch; }
+.editColumn[data-blamed='true'] { --edit-grid: var(--blame-col) 5ch 5ch 2ch; }
+.editColumn[data-boxed='true'][data-blamed='true'] { --edit-grid: 16px var(--blame-col) 5ch 5ch 2ch; }
+.editColumn[data-layout='split'] { --edit-grid: 5ch 2ch; }
+.editColumn[data-layout='split'][data-boxed='true'] { --edit-grid: 5ch 16px 2ch; }
+.editColumn[data-layout='split'][data-blamed='true'] { --edit-grid: 5ch var(--blame-col) 2ch; }
+.editColumn[data-layout='split'][data-boxed='true'][data-blamed='true'] { --edit-grid: 5ch 16px var(--blame-col) 2ch; }
+.editBlock { white-space: normal; }
+.editColumn .editBlock .row { grid-template-columns: var(--edit-grid) minmax(0, 1fr); }
+.editColumn :global(.cm-line)[data-selected='true'] { box-shadow: inset 2px 0 var(--accent); }
+.editColumn :global(.cm-line)[data-current='true'] { border-inline-end: 2px solid var(--accent); }

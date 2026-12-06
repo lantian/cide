@@ -84,8 +84,10 @@ pub(crate) fn open_file_tab(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        let dirty = workspace::project(ws, project)?.tabs.iter().any(|t|
-            matches!(&t.kind, TabKind::ClipboardDiff { path: p, dirty: true, .. } if p == &path));
+        let dirty = workspace::project(ws, project)?
+            .tabs
+            .iter()
+            .any(|t| t.kind.file_document() == Some((&path, true)));
         workspace::open_tab(
             ws,
             project,
@@ -711,6 +713,101 @@ pub fn tab_open_diff(
     state.update(|ws| open_git_diff(ws, project, repo, &path, side, old_path))
 }
 
+/// Attach a working-tree diff to its canonical shared document. Recheck the tab after
+/// discovery because a single click may have retargeted the preview during the read.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn git_diff_document(
+    state: State<'_, WorkspaceState>,
+    project: ProjectId,
+    repo: RepoId,
+    tab: TabId,
+    path: String,
+    working_path: PathBuf,
+) -> Result<PathBuf> {
+    let roots = super::git::roots(&state, project).map_err(|e| CoreError::Io(e.to_string()))?;
+    let absolute = blocking(move || {
+        if !working_path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(CoreError::Io(
+                "Invalid repository-relative file path".into(),
+            ));
+        }
+        let root = super::git::repo_root(&roots, repo).map_err(|e| CoreError::Io(e.to_string()))?;
+        let file = root.canonicalize()?.join(working_path);
+        if !file.symlink_metadata()?.is_file() || file.canonicalize()? != file {
+            return Err(CoreError::Io(
+                "The working file is no longer a regular file".into(),
+            ));
+        }
+        Ok(file)
+    })
+    .await?;
+    state.update_cosmetic(|ws| attach_diff_document(ws, project, repo, tab, &path, absolute))
+}
+
+fn attach_diff_document(
+    ws: &mut cide_ipc::Workspace,
+    project: ProjectId,
+    repo: RepoId,
+    tab: TabId,
+    path: &str,
+    absolute: PathBuf,
+) -> Result<PathBuf> {
+    let dirty = ws
+        .projects
+        .values()
+        .flat_map(|p| &p.tabs)
+        .any(|t| t.kind.file_document() == Some((&absolute, true)));
+    let t = workspace::tab_mut(ws, project, tab)?;
+    let TabKind::Diff {
+        spec,
+        document,
+        preview,
+    } = &mut t.kind
+    else {
+        return Err(CoreError::Invariant("The diff tab was replaced".into()));
+    };
+    let same = match &spec.origin {
+        DiffOrigin::Git {
+            repo: r, path: p, ..
+        }
+        | DiffOrigin::GitRevision {
+            repo: r,
+            path: p,
+            new: RevSide::WorkingTree,
+            ..
+        } => r == &repo && p == path,
+        _ => false,
+    };
+    if !same {
+        return Err(CoreError::Invariant(
+            "The diff now shows another file".into(),
+        ));
+    }
+    if document
+        .as_ref()
+        .is_some_and(|doc| doc.dirty && doc.path != absolute)
+    {
+        return Err(CoreError::Invariant(
+            "Save the current file before changing the comparison".into(),
+        ));
+    }
+    let next = cide_ipc::DiffDocument {
+        path: absolute.clone(),
+        dirty,
+    };
+    if document.as_ref() != Some(&next) {
+        *document = Some(next);
+        if dirty {
+            *preview = false;
+        }
+        workspace::bump(ws);
+    }
+    Ok(absolute)
+}
+
 /// The pane a diff tab opens with. One shape for both gestures, so a preview tab and a kept
 /// one differ in exactly the flag and nothing a renderer could accidentally key off.
 pub(super) fn diff_pane(title: String) -> Pane {
@@ -767,6 +864,7 @@ fn open_git_diff(
         ws,
         project,
         TabKind::Diff {
+            document: None,
             spec,
             preview: false,
         },
@@ -845,6 +943,7 @@ fn retarget_git_diff(
         ws,
         project,
         TabKind::Diff {
+            document: None,
             spec,
             preview: true,
         },
@@ -1007,6 +1106,7 @@ fn open_revision_diff(
         ws,
         project,
         TabKind::Diff {
+            document: None,
             spec,
             preview: false,
         },
@@ -1081,6 +1181,7 @@ fn retarget_revision_diff(
         ws,
         project,
         TabKind::Diff {
+            document: None,
             spec,
             preview: true,
         },
@@ -1131,7 +1232,7 @@ fn revision_title(path: &str, rev: &str) -> String {
 /// `unsaved_in_tab`, which only ever answers for a [`TabKind::File`], so an editor pane over a
 /// tab that cannot be dirty is refused nothing. `cmd::settings` already opens its tab with an
 /// editor pane over a kind with no path at all, for the same reason.
-fn revision_pane(title: String) -> Pane {
+pub(super) fn revision_pane(title: String) -> Pane {
     Pane {
         id: PaneId::new(),
         kind: PaneKind::Editor,
@@ -1327,6 +1428,7 @@ pub fn tab_set_dirty(
     project: ProjectId,
     tab: TabId,
     dirty: bool,
+    expected_path: Option<PathBuf>,
 ) -> Result<Mutated> {
     state.update_cosmetic(|ws| {
         if let TabKind::Untitled { dirty: current, .. } =
@@ -1338,32 +1440,20 @@ pub fn tab_set_dirty(
             }
             return Ok(Mutated { rev: ws.rev });
         }
-        let path = match &workspace::tab(ws, project, tab)?.kind {
-            TabKind::File { path, .. } | TabKind::ClipboardDiff { path, .. } => path.clone(),
-            _ => {
-                return Err(CoreError::Invariant(format!(
-                    "tab {tab} is not a file tab and has no dirty state"
-                )));
-            }
-        };
+        let path = workspace::tab(ws, project, tab)?
+            .kind
+            .file_document()
+            .ok_or_else(|| CoreError::Invariant(format!("tab {tab} has no file document")))?
+            .0
+            .clone();
+        if expected_path.is_some_and(|expected| expected != path) {
+            return Ok(Mutated { rev: ws.rev });
+        }
         let mut changed = false;
-        // Every view names one document. In particular, a save in the comparison must clear
-        // the regular tab's dot, and an edit must protect both before either view can close.
         for t in ws.projects.values_mut().flat_map(|p| &mut p.tabs) {
-            match &mut t.kind {
-                TabKind::File {
-                    path: p,
-                    dirty: flag,
-                }
-                | TabKind::ClipboardDiff {
-                    path: p,
-                    dirty: flag,
-                    ..
-                } if p == &path && *flag != dirty => {
-                    *flag = dirty;
-                    changed = true;
-                }
-                _ => {}
+            if t.kind.file_document() == Some((&path, !dirty)) {
+                t.kind.set_file_dirty(dirty);
+                changed = true;
             }
         }
         if !changed {
@@ -1772,19 +1862,19 @@ pub fn sweep_backups(ws: &cide_ipc::Workspace) {
         project
             .tabs
             .iter()
-            .filter_map(|tab| match &tab.kind {
-                cide_ipc::TabKind::File { path, .. }
-                | cide_ipc::TabKind::ClipboardDiff { path, .. } => Some(path.display().to_string()),
-                cide_ipc::TabKind::Untitled { .. }
-                    if tab
+            .filter_map(|tab| {
+                if matches!(tab.kind, TabKind::Untitled { .. })
+                    && tab
                         .tree
                         .panes
                         .values()
-                        .any(|pane| pane.kind == PaneKind::Editor) =>
+                        .any(|pane| pane.kind == PaneKind::Editor)
                 {
-                    Some(cide_ipc::untitled_document_key(tab.id))
+                    return Some(cide_ipc::untitled_document_key(tab.id));
                 }
-                _ => None,
+                tab.kind
+                    .file_document()
+                    .map(|(path, _)| path.display().to_string())
             })
             .collect()
     };
@@ -2616,6 +2706,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_retargeted_preview_attaches_only_its_current_document_and_inherits_shared_edits() {
+        let (mut ws, project) = bare();
+        let repo = RepoId::new();
+        let side = DiffSide::Combined;
+        let tab = retarget_git_diff(&mut ws, project, repo, "a.txt", side, None).unwrap();
+        let a = PathBuf::from("/repo/a.txt");
+        attach_diff_document(&mut ws, project, repo, tab, "a.txt", a.clone()).unwrap();
+        assert_eq!(
+            retarget_git_diff(&mut ws, project, repo, "b.txt", side, None).unwrap(),
+            tab
+        );
+        assert!(attach_diff_document(&mut ws, project, repo, tab, "a.txt", a).is_err());
+        assert!(
+            workspace::tab(&ws, project, tab)
+                .unwrap()
+                .kind
+                .file_document()
+                .is_none()
+        );
+        let b = PathBuf::from("/repo/b.txt");
+        workspace::open_tab(
+            &mut ws,
+            project,
+            TabKind::File {
+                path: b.clone(),
+                dirty: true,
+            },
+            Pane {
+                kind: PaneKind::Editor,
+                ..diff_pane("b.txt".into())
+            },
+        )
+        .unwrap();
+        attach_diff_document(&mut ws, project, repo, tab, "b.txt", b.clone()).unwrap();
+        let kind = &workspace::tab(&ws, project, tab).unwrap().kind;
+        assert_eq!(kind.file_document(), Some((&b, true)));
+        assert!(matches!(kind, TabKind::Diff { preview: false, .. }));
+    }
+
     fn spec(path: &str, old: Option<&str>) -> DiffSpec {
         git_diff_spec(
             RepoId::new(),
@@ -2675,6 +2805,7 @@ mod tests {
         let repo = RepoId::new();
         let other = RepoId::new();
         let tab = TabKind::Diff {
+            document: None,
             spec: git_diff_spec(repo, "src/main.rs", DiffSide::Combined, None),
             preview: false,
         };
@@ -2686,6 +2817,7 @@ mod tests {
         // A Claude diff over the same file is a different tab: it is holding an agent turn
         // open, and answering it is not the same act as staging.
         let claude = TabKind::Diff {
+            document: None,
             spec: DiffSpec {
                 title: "main.rs".into(),
                 old_path: PathBuf::from("src/main.rs"),
@@ -2714,7 +2846,7 @@ mod tests {
             .tabs
             .iter()
             .filter_map(|t| match &t.kind {
-                TabKind::Diff { spec, preview } => match &spec.origin {
+                TabKind::Diff { spec, preview, .. } => match &spec.origin {
                     DiffOrigin::Git { path, .. } => Some((path.clone(), *preview)),
                     // Neither of these is a *working-tree* diff, which is the only thing the
                     // preview-slot rule this helper drives is about. A revision diff has its own
@@ -2908,7 +3040,7 @@ mod tests {
             .tabs
             .iter()
             .filter_map(|t| match &t.kind {
-                TabKind::Diff { spec, preview } => match &spec.origin {
+                TabKind::Diff { spec, preview, .. } => match &spec.origin {
                     DiffOrigin::GitRevision { .. } => Some((spec.title.clone(), *preview)),
                     _ => None,
                 },
@@ -2947,6 +3079,7 @@ mod tests {
         let repo = RepoId::new();
         let other = RepoId::new();
         let tab = TabKind::Diff {
+            document: None,
             spec: revision_diff_spec(repo, "src/main.rs", at("aaa"), at("bbb"), None),
             preview: false,
         };
@@ -2990,6 +3123,7 @@ mod tests {
 
         // And a working-tree diff over the same file is not this tab at all.
         let working = TabKind::Diff {
+            document: None,
             spec: git_diff_spec(repo, "src/main.rs", DiffSide::Combined, None),
             preview: false,
         };
@@ -3205,6 +3339,7 @@ mod tests {
         // And the converse: a revision *diff* over the same file at the same commit is a
         // different document and does not answer for this one.
         let diff = TabKind::Diff {
+            document: None,
             spec: revision_diff_spec(
                 repo,
                 "src/main.rs",

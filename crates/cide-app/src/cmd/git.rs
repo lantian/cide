@@ -58,7 +58,7 @@ pub(crate) fn git_proxy(state: &WorkspaceState) -> cide_core::proxy::ProxyEnv {
 }
 
 /// Every root of an open project.
-fn roots(state: &WorkspaceState, project: ProjectId) -> Result<Vec<PathBuf>> {
+pub(super) fn roots(state: &WorkspaceState, project: ProjectId) -> Result<Vec<PathBuf>> {
     state.with(|ws| {
         cide_core::workspace::project(ws, project)
             .map(|p| p.roots.iter().map(|r| r.path.clone()).collect())

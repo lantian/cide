@@ -94,6 +94,20 @@ impl DiagnosticsRegistry {
         self.projects.get(&project).map(|entry| entry.clone())
     }
 
+    pub fn forget_window(&self, label: &str) {
+        let projects: Vec<_> = self.projects.iter().map(|p| p.clone()).collect();
+        for project in projects {
+            let mut owners = project.window_documents.lock();
+            owners.retain(|path, windows| {
+                if windows.remove(label).is_some() && windows.is_empty() {
+                    project.document_closed(path);
+                    return false;
+                }
+                true
+            });
+        }
+    }
+
     /// Bring every open project's servers into line with the registry. (M22)
     ///
     /// Called when the enabled extension set changes — see `ext_state::publish`. Every project,
@@ -120,7 +134,50 @@ impl DiagnosticsRegistry {
         project: ProjectId,
         roots: Vec<PathBuf>,
     ) -> Arc<ProjectDiagnostics> {
+        self.ensure_with(app, project, roots, None)
+    }
+
+    /// A snapshot starts only the server that owns the clicked file. A server attached
+    /// to another application cannot be pointed at a private revision checkout.
+    pub(crate) fn snapshot_for(
+        &self,
+        app: &tauri::AppHandle,
+        project: ProjectId,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Result<Arc<ProjectDiagnostics>, String> {
+        let server =
+            server_for(path).ok_or_else(|| Missing::NoLanguage.sentence("Code navigation"))?;
+        if server.def().connect.is_some() {
+            return Err(format!(
+                "{} is attached to a live project and cannot resolve this revision.",
+                server.binary()
+            ));
+        }
+        let diagnostics = self.ensure_with(app, project, vec![root.into()], Some(server));
+        diagnostics.wait_for_snapshot_server(server)?;
+        Ok(diagnostics)
+    }
+
+    fn ensure_with(
+        &self,
+        app: &tauri::AppHandle,
+        project: ProjectId,
+        roots: Vec<PathBuf>,
+        requested: Option<Server>,
+    ) -> Arc<ProjectDiagnostics> {
         if let Some(existing) = self.get(project) {
+            let added = requested.is_some_and(|s| {
+                existing
+                    .controls
+                    .lock()
+                    .requested
+                    .as_mut()
+                    .is_some_and(|set| set.insert(s))
+            });
+            if added {
+                existing.sync(app);
+            }
             return existing;
         }
         // A project reopened while its previous life is still shutting down waits for that
@@ -143,7 +200,12 @@ impl DiagnosticsRegistry {
         for handle in overlapping {
             let _ = handle.join();
         }
-        let diagnostics = Arc::new(ProjectDiagnostics::start(app.clone(), project, roots));
+        let diagnostics = Arc::new(ProjectDiagnostics::start(
+            app.clone(),
+            project,
+            roots,
+            requested,
+        ));
         self.projects.insert(project, Arc::clone(&diagnostics));
         diagnostics
     }
@@ -362,8 +424,16 @@ impl Kick {
 /// One project's servers and store.
 #[derive(Default)]
 struct ServerControls {
+    requested: Option<std::collections::BTreeSet<Server>>,
     stopped: std::collections::BTreeSet<cide_ipc::DiagnosticSourceId>,
     monitors: BTreeMap<cide_ipc::DiagnosticSourceId, Arc<cide_lsp::monitor::Monitor>>,
+}
+impl ServerControls {
+    fn allows(&self, server: Server) -> bool {
+        self.requested
+            .as_ref()
+            .is_none_or(|set| set.contains(&server) && server.def().connect.is_none())
+    }
 }
 type Controls = Arc<Mutex<ServerControls>>;
 
@@ -413,6 +483,9 @@ pub struct ProjectDiagnostics {
     kick: Arc<Kick>,
     /// The buffers the editor has told this project's servers about. See [`OpenDocuments`].
     open_docs: OpenDocuments,
+    // Renderer-side references are per webview. A diff in one window can be the
+    // first reader of a file whose editor subsequently opens in another window.
+    window_documents: Mutex<BTreeMap<PathBuf, BTreeMap<String, usize>>>,
     /// Documentation pages by the subject that names them, newest last. See
     /// [`Self::documentation`] for what is remembered and why.
     docs_cache: Mutex<Vec<(cide_ipc::DocsSubject, cide_ipc::SymbolDocs)>>,
@@ -456,11 +529,19 @@ fn owned_documents(
 }
 
 impl ProjectDiagnostics {
-    fn start(app: tauri::AppHandle, project: ProjectId, roots: Vec<PathBuf>) -> Self {
+    fn start(
+        app: tauri::AppHandle,
+        project: ProjectId,
+        roots: Vec<PathBuf>,
+        requested: Option<Server>,
+    ) -> Self {
         let store = Arc::new(Mutex::new(DiagnosticStore::new()));
         let handles: Arc<Mutex<Vec<LspHandle>>> = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let controls = Controls::default();
+        let controls = Arc::new(Mutex::new(ServerControls {
+            requested: requested.map(|server| [server].into_iter().collect()),
+            ..ServerControls::default()
+        }));
 
         // Every server in the registry, not the two builtins by name. (M22)
         //
@@ -511,6 +592,7 @@ impl ProjectDiagnostics {
             completion_token: std::sync::atomic::AtomicU32::new(0),
             kick,
             open_docs,
+            window_documents: Mutex::default(),
             docs_cache: Mutex::new(Vec::new()),
         }
     }
@@ -529,11 +611,35 @@ impl ProjectDiagnostics {
         Arc::clone(&self.store)
     }
 
-    /// The editor opened a file: remember it, and tell whichever server owns it. (M59)
-    ///
-    /// The three `document_*` methods are the only writers of [`OpenDocuments`], and every path
-    /// that tells a server about a buffer goes through one of them — a `didOpen` sent around
-    /// them would be a document the next life of that server is never told about.
+    /// Forward didOpen for the first renderer that needs this URI, and didClose for the last.
+    pub fn window_opened_document(&self, window: &str, path: PathBuf, version: i32, text: String) {
+        let mut owners = self.window_documents.lock();
+        let windows = owners.entry(path.clone()).or_default();
+        if windows.is_empty() {
+            self.document_opened(&path, version, text);
+        }
+        *windows.entry(window.into()).or_default() += 1;
+    }
+
+    pub fn window_closed_document(&self, window: &str, path: &std::path::Path) {
+        let mut owners = self.window_documents.lock();
+        let Some(windows) = owners.get_mut(path) else {
+            return;
+        };
+        let Some(count) = windows.get_mut(window) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            windows.remove(window);
+        }
+        if windows.is_empty() {
+            owners.remove(path);
+            self.document_closed(path);
+        }
+    }
+
+    /// Remember the text so a restarted server can replay its open documents.
     pub fn document_opened(&self, path: &std::path::Path, version: i32, text: String) {
         self.open_docs.lock().insert(
             path.to_path_buf(),
@@ -549,8 +655,10 @@ impl ProjectDiagnostics {
 
     /// The buffer changed. A change for a path never opened updates nothing here and is still
     /// sent, which is the pre-M59 behaviour exactly.
-    pub fn document_changed(&self, path: &std::path::Path, version: i32, text: String) {
+    pub fn document_changed(&self, path: &std::path::Path, mut version: i32, text: String) {
+        let _owners = self.window_documents.lock();
         if let Some(doc) = self.open_docs.lock().get_mut(path) {
+            version = version.max(doc.version.saturating_add(1));
             doc.version = version;
             doc.text = text.clone();
         }
@@ -563,6 +671,36 @@ impl ProjectDiagnostics {
     pub fn document_closed(&self, path: &std::path::Path) {
         self.open_docs.lock().remove(path);
         self.notify_document(path, |session, uri, _| session.did_close(uri));
+    }
+
+    /// A snapshot starts its server on the first click. Wait for the initialize reply
+    /// before sending didOpen and the position request on its outbox.
+    fn wait_for_snapshot_server(&self, server: Server) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(SourceStatus::Unavailable { reason }) =
+                self.store.lock().source_statuses().get(&server.source())
+            {
+                return Err(reason.clone());
+            }
+            {
+                let handles = self.handles.lock();
+                let handle = handles
+                    .iter()
+                    .find(|h| h.server() == server)
+                    .ok_or_else(|| Missing::NotRunning(server).sentence("Code navigation"))?;
+                if handle.supports_references().is_some() {
+                    return Ok(());
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "{} did not initialize in time for this revision.",
+                    server.binary()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
     }
 
     /// Send a document notification to whichever server owns that language.
@@ -642,7 +780,7 @@ impl ProjectDiagnostics {
         match requester.request("textDocument/definition", params, timeout) {
             Ok(value) => match cide_lsp::convert::location(&value) {
                 Some((target, line, column)) => DefinitionAnswer::Found {
-                    path: target.to_string_lossy().to_string(),
+                    path: navigation_path(path, target).to_string_lossy().into_owned(),
                     line,
                     column,
                     // Not decided here. This layer holds a language-server client and knows
@@ -731,8 +869,9 @@ impl ProjectDiagnostics {
 
         match requester.request("textDocument/definition", params, timeout) {
             Ok(value) => match cide_lsp::convert::first_location(&value) {
-                Some(target) => {
-                    if same_file(&target.path, path) && contains(&target, line, column) {
+                Some(mut target) => {
+                    target.path = navigation_path(path, target.path);
+                    if target.path == path && contains(&target, line, column) {
                         ProbeAnswer::Declaration
                     } else {
                         ProbeAnswer::Definition {
@@ -1174,9 +1313,10 @@ impl ProjectDiagnostics {
     ) -> (Vec<cide_ipc::Usage>, bool) {
         let mut kept: Vec<cide_lsp::convert::Loc> = Vec::new();
         let mut truncated = false;
-        for one in locations {
+        for mut one in locations {
+            one.path = navigation_path(origin_path, one.path);
             // The origin itself, whatever `includeDeclaration` did. See `usages`.
-            if same_file(&one.path, origin_path) && contains(&one, origin_line, origin_column) {
+            if one.path == origin_path && contains(&one, origin_line, origin_column) {
                 continue;
             }
             if kept.len() >= MAX_USAGES {
@@ -2066,7 +2206,7 @@ fn respawn(
     if resume {
         controls.stopped.remove(&source);
     }
-    if controls.stopped.contains(&source) {
+    if !controls.allows(server) || controls.stopped.contains(&source) {
         return;
     }
     let monitor = controls.monitors.entry(source.clone()).or_default().clone();
@@ -2247,6 +2387,16 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
+/// Return same-file results under the spelling of the open document. This preserves
+/// its buffer or diff revision when the language server follows a directory symlink.
+fn navigation_path(origin: &std::path::Path, target: PathBuf) -> PathBuf {
+    if target.as_os_str() != origin.as_os_str() && same_file(origin, &target) {
+        origin.to_owned()
+    } else {
+        target
+    }
+}
+
 /// Is `(line, column)` inside this location's range? Half-open: `[start, end)`.
 ///
 /// Half-open and not closed, and the difference is a real misfire rather than pedantry. Both Ctrl
@@ -2346,7 +2496,10 @@ fn sync_servers(
     controls: &Controls,
 ) {
     let mut controls = controls.lock();
-    let wanted = cide_lsp::discover::servers();
+    let wanted: Vec<_> = cide_lsp::discover::servers()
+        .into_iter()
+        .filter(|s| controls.allows(*s))
+        .collect();
 
     // Gone first, so a server whose extension was just disabled has released its child before a
     // replacement for the same binary is spawned.
@@ -3105,9 +3258,7 @@ mod tests {
 
     #[test]
     fn a_file_is_the_same_file_as_itself_by_spelling_alone() {
-        // The fast path, and the only one a unit test can assert without touching the disk:
-        // `canonicalize` needs a real file, so the symlink case is covered by the fallback below
-        // rather than by a fixture.
+        // Equal spellings also identify a buffer whose file is missing from disk.
         assert!(
             same_file(
                 std::path::Path::new("/repo/src/a.rs"),
@@ -3126,6 +3277,32 @@ mod tests {
             "two paths that neither match nor canonicalise are not the same file — a `true` here \
              makes the discriminator call every definition a declaration"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn navigation_path_keeps_the_open_spelling_only_for_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let revision = dir.path().join("revision");
+        let alias = dir.path().join("alias");
+        std::fs::create_dir(&revision).unwrap();
+        std::os::unix::fs::symlink(&revision, &alias).unwrap();
+        let target = revision.join("main.go");
+        let other = dir.path().join("main.go");
+        for file in [&target, &other] {
+            std::fs::write(file, "package main").unwrap();
+        }
+        let open = alias.join("main.go");
+        assert_eq!(
+            navigation_path(&open, target.clone()).as_os_str(),
+            open.as_os_str()
+        );
+        let dotted = revision.join("./main.go");
+        assert_eq!(
+            navigation_path(&dotted, target).as_os_str(),
+            dotted.as_os_str()
+        );
+        assert_eq!(navigation_path(&open, other.clone()), other);
     }
 
     #[test]

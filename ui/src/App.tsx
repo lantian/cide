@@ -132,7 +132,8 @@ import { canSaveAll, saveAll } from '@/editor/openBuffers'
 import { revealPane } from '@/editor/revealPane'
 import { jumpTo, pendingJump } from '@/editor/jump'
 import { UNKNOWN_LINE } from '@/editor/navHistory'
-import { claudeSend, codexCli, dockerEvents, pools, specEvents } from '@/ipc/client'
+import { revealSourceTab } from '@/editor/revealRequest'
+import { diffNavigation, claudeSend, codexCli, dockerEvents, pools, specEvents } from '@/ipc/client'
 import { startFileDrop } from '@/sidebar/TasksPanel/fileDrop'
 import { useKeyGate } from '@/keys/useKeyGate'
 import { createDispatcher } from '@/keys/dispatch'
@@ -1387,6 +1388,10 @@ export function App() {
    * tree still on screen, which is the stale-`activeProject` bug the ref above exists to stop.
    */
   const pendingCommand = useRef<{ project: string; command: string; args: unknown } | null>(null)
+  useEffect(() => {
+    const off = diffNavigation.onReveal(revealSourceTab)
+    return () => { void off.then(stop => stop()) }
+  }, [])
   // IDE file navigation targets one window; jumpTo also works before its editor mounts.
   useEffect(() => {
     const off = events.onEditorReveal(({ project, path, startLine, endLine }) => {
@@ -2977,7 +2982,7 @@ const TabPane = memo(function TabPane({
         * `PaneBody`: it is answering a blocked agent turn and belongs
         * beside the terminal that is waiting on it.
         */}
-      {tabKind.kind === 'diff' && tabKind.spec.origin.kind === 'git' ? (
+      {tabKind.kind === 'diff' && pane.kind === 'diff' && (tabKind.spec.origin.kind === 'git' || tabKind.spec.origin.kind === 'gitRevision') ? (
         /*
          * `visible` is passed, and the pane's own fallback is the safety
          * net rather than the mechanism. `diffTabs.diffTabOnScreen` exists
@@ -2992,6 +2997,8 @@ const TabPane = memo(function TabPane({
          */
         <GitDiffPane
           project={project}
+          tab={tab}
+          documentPath={onScreen || tabKind.document?.dirty ? tabKind.document?.path : undefined}
           spec={tabKind.spec}
           visible={onScreen}
         />
@@ -3003,7 +3010,7 @@ const TabPane = memo(function TabPane({
         cwd={pane.harnessConversation?.cwd ?? pane.continues?.cwd ?? projectRoot ?? '.'}
         project={project}
         primarySession={primarySession}
-        diff={tabKind.kind === 'diff' ? tabKind.spec : undefined}
+        diff={tabKind.kind === 'diff' && pane.kind === 'diff' ? tabKind.spec : undefined}
         editor={editor}
         untitled={tabKind.kind === 'untitled' ? { tab, draft: tabKind } : undefined}
         restore={restore}
