@@ -53,6 +53,7 @@ import {
   file as fileApi,
   git as gitApi,
   gitDiff as gitDiffApi,
+  gitLog,
   type ChangesTree,
   type ConflictSide,
   type DiffSide,
@@ -258,20 +259,14 @@ const TRACK_NOTE = 'git add and file'
  */
 const REFRESH_COALESCE_MS = 120
 
-/**
- * The commit an amend is aimed at, once something has named one.
- *
- * The repository travels with the oid because a workspace has several and a commit is only the
- * tip of one of them. `commit` walks its `CommitUnit`s repo by repo and sends the oid **only**
- * to the repository it came from; the others get `null` and keep the checkbox's own
- * amend-whatever-HEAD-is meaning, which is the honest answer for a repo nobody named a commit in.
- */
+/** The commit whose message was loaded for this amend. */
 export interface AmendTarget {
   repo: RepoId
   /** The full oid — what goes on the wire as `CommitRequest.amendOf`. */
   oid: string
-  /** The log's abbreviation, for the checkbox label and the confirmation. */
+  /** The abbreviation used in the checkbox label and the confirmation. */
   shortOid: string
+  source: 'checkbox' | 'log'
 }
 
 export interface GitPanelModel {
@@ -326,19 +321,10 @@ export interface GitPanelModel {
   generateDisabledReason: string | null
   cancelGeneration: () => void
   amend: boolean
-  /**
-   * The commit the *log* asked to amend, or `null` for the checkbox's own meaning.
-   *
-   * `null` is the ordinary state and it is not a missing value: the Amend checkbox is a
-   * statement about HEAD, whatever HEAD happens to be when Commit is pressed, and that is the
-   * only thing it can be — the panel is drawn from a status walk and has no commit list to name
-   * a row in. The log does have one, so its *Amend…* arrives with an oid, and from then until
-   * the box is committed or the tick is cleared this commit is the one being rewritten.
-   *
-   * Surfaced on the model, and drawn on the checkbox, for the reason the partial-selection
-   * warning is drawn: it changes what the Commit button writes and nothing else in the panel
-   * would show it. A hidden modifier on the button that rewrites history is not acceptable.
-   */
+  amendLoading: boolean
+  /** Shown in the footer while Commit is unavailable for this amend. */
+  amendStatus: string | null
+  /** The commit to amend when a specific message has been loaded. */
   amendOf: AmendTarget | null
   /**
    * The repository Commit would reword, or `null` if this click is not a reword.
@@ -693,6 +679,8 @@ export function useGitPanel(
   )
   const [amend, setAmendFlag] = useState(false)
   const [amendOf, setAmendOf] = useState<AmendTarget | null>(null)
+  const [amendLoading, setAmendLoading] = useState(false)
+  const amendRead = useRef<AbortController | null>(null)
   const [dialog, setDialog] = useState<ChangelistDialogState | null>(null)
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
   /** Repos where the user answered the guard bar. Cleared when the divergence clears. */
@@ -761,18 +749,6 @@ export function useGitPanel(
    * ever calls `setView`, so this cannot go stale behind its back.
    */
   const adopted = useRef(initial)
-
-  /**
-   * What is in the commit box, for the amend effect below.
-   *
-   * Through a ref for the same reason `viewRef` exists, one failure sharper: the effect that
-   * claims an amend request has to know whether the user has a draft, and putting `message` in
-   * its dependency array would re-run it on **every keystroke** in the box. It would early-return
-   * each time — there is nothing pending — but a per-keystroke effect over a module store is the
-   * kind of thing that stops being harmless the moment somebody adds a second statement to it.
-   */
-  const messageRef = useRef(message)
-  messageRef.current = message
 
   /**
    * Staging-area mode, as every repository in the workspace reports it.
@@ -1308,170 +1284,139 @@ export function useGitPanel(
     [view],
   )
 
-  /**
-   * Ticking `Amend` **by hand** does not prefill the message, and clears any commit the log
-   * named.
-   *
-   * The prefill half is unchanged and the argument for it is unchanged: it used to fill the box
-   * from a `headMessage` field the panel invented; `RepoChanges` carries no such thing and
-   * inventing one here would mean a second round trip per repo on every refresh for a string
-   * that is only read when a checkbox is ticked. The box is left alone rather than filled with a
-   * guess — `git commit --amend` keeps the old message when none is given, so an empty box
-   * amends without rewriting the subject.
-   *
-   * The second half is new and it is a safeguard rather than tidiness. `amendOf` is set only by
-   * the git log's *Amend…*, which names one commit; the moment the user touches this checkbox
-   * themselves they have gone back to the panel's own meaning — amend whatever HEAD is — and a
-   * leftover oid would either send a guard value for a commit nobody named or, worse, survive an
-   * untick and a re-tick and arm a rewrite of a commit the user had just cancelled out of.
-   * Cleared on **both** edges for that reason: unticking abandons the request, and re-ticking is
-   * a fresh statement about HEAD.
-   */
-  const setAmend = useCallback((on: boolean) => {
-    setAmendFlag(on)
-    setAmendOf(null)
+  // A reword uses the loaded commit's repo, or the sole repo when there is no loaded commit.
+  const rewordRepo = useMemo(() => {
+    if (!amend) return null
+    const repos = allRepos(view)
+    const repo = amendOf === null
+      ? (repos.length === 1 ? repos[0] : undefined)
+      : repos.find((repo) => repo.id === amendOf.repo)
+    return repo?.branch.unborn === false ? repo.id : null
+  }, [amend, amendOf, view])
+
+  const units = useMemo(() => commitUnits(view, selected, rewordRepo), [view, selected, rewordRepo])
+  const checkboxRepo = useMemo(() => {
+    const repos = allRepos(view)
+    if (units.length === 0 && repos.length === 1) return repos[0]
+    if (units.length === 1) return repos.find((repo) => repo.id === units[0]?.repo)
+    return undefined
+  }, [units, view])
+  const checkboxRepoId = checkboxRepo?.branch.unborn === false ? checkboxRepo.id : null
+  const checkboxRepoRef = useRef(checkboxRepoId)
+  checkboxRepoRef.current = checkboxRepoId
+
+  const cancelAmendRead = useCallback(() => {
+    amendRead.current?.abort()
+    amendRead.current = null
+    setAmendLoading(false)
   }, [])
 
-  /**
-   * Adopt an amend request: tick the box, fill it in, and remember which commit.
-   *
-   * All three together, always. Two of the three is the half-finished control the log's item was
-   * disabled rather than become — ticking Amend without the message rewrites HEAD's subject with
-   * whatever happens to be in the box, and filling the message without the tick writes a *new*
-   * commit carrying the old one's words.
-   */
+  useEffect(() => {
+    setAmendLoading(false)
+    return () => {
+      amendRead.current?.abort()
+      amendRead.current = null
+    }
+  }, [scope, checkboxRepoId])
+
   const adoptAmend = useCallback(
-    (request: AmendRequest) => {
+    (request: AmendRequest, source: AmendTarget['source']) => {
       setMessage(request.message)
       setAmendFlag(true)
-      // `as RepoId` because `panelRequests.ts` is import-free — it cannot name the alias, and
-      // says so. The two are the same type today (`export type RepoId = string`); the cast is
-      // the one documented place where that equivalence is relied on, so a `RepoId` that ever
-      // becomes a branded type fails here rather than silently everywhere.
-      setAmendOf({ repo: request.repo as RepoId, oid: request.oid, shortOid: request.shortOid })
-      /*
-       * And bring the commit box into view.
-       *
-       * Not a flourish, and not only the caret. `CommitBox` is mounted **under the Commit tab
-       * only**, so an amend adopted while the panel is on Shelf would fill a message box nobody
-       * can see — the item would appear to do nothing, which is the state it was disabled to
-       * avoid. `GitPanel.tsx` watches this same request and switches the tab; `CommitBox`
-       * consumes it one render later. `git.commit` asks for the identical thing for the
-       * identical reason.
-       */
-      requestFocus('commitMessage')
+      setAmendOf({ repo: request.repo, oid: request.oid, shortOid: request.shortOid, source })
+      if (source === 'log') requestFocus('commitMessage')
     },
-    [],
+    [setMessage],
   )
 
-  /**
-   * The git log asked for an amend. (M19)
-   *
-   * `chrome/panelRequests.ts` parks the request and reveals this panel; this is the far end. The
-   * store is read through `useSyncExternalStore` rather than a prop because the two ends are in
-   * different subtrees of one window — the log is a tool window at the bottom, this is the
-   * sidebar — and the nearest common React ancestor is the shell itself. Same shape and same
-   * reason as `partialStore` above.
-   *
-   * A boolean snapshot, claimed inside the effect. The value is never rendered: it is read,
-   * decided upon and spent, and a claim is the only thing that stops a request from firing again
-   * on an unrelated mount later. The panel unmounts every time the user clicks another icon in
-   * the activity rail, and a flag that survived would mean that merely *looking* at this panel
-   * ticked Amend and replaced whatever was in the box.
-   *
-   * Four ways this ends, and only the first is the happy one:
-   *
-   *   * the box is empty — adopt, silently. The user asked for this by name;
-   *   * the box holds a draft — ask, through the panel's own `ConfirmDestructive`. `planAmend`
-   *     owns that decision and the sentence, so a check script can run it;
-   *   * the request names another project — refuse on the panel's one dim line. Not silence: the
-   *     user made a gesture in the log and something has to answer it;
-   *   * the claim comes back `null` — expired, or already spent by an earlier run of this same
-   *     effect under StrictMode. Silent, and that is the one case where silence is right: there
-   *     is no gesture behind it to answer.
-   */
-  const amendWanted = useSyncExternalStore(
-    subscribeAmendRequest,
-    amendPending,
-    // The panel is server-rendered by `check:render`; React refuses a store read there without
-    // this third argument, exactly as it does for the partials above.
-    amendPendingServer,
+  const prepareAmend = useCallback(
+    (request: AmendRequest, source: AmendTarget['source'], isCurrent?: () => boolean) => {
+      const currentDraft = getDraft()
+      const plan = planAmend(currentDraft.message, request)
+      if (plan.kind === 'adopt' || (source === 'checkbox' && currentDraft.message === request.message)) {
+        adoptAmend(request, source)
+        return
+      }
+      setConfirm({
+        title: plan.title,
+        body: plan.body,
+        files: [],
+        confirmLabel: plan.confirmLabel,
+        run: () => {
+          if (isCurrent !== undefined && (!isCurrent() || getDraft().revision !== currentDraft.revision)) {
+            note('git amend', 'The repository or draft changed. Check Amend again to reload the message.')
+            return
+          }
+          adoptAmend(request, source)
+        },
+      })
+    },
+    [getDraft, adoptAmend, note],
   )
+
+  const setAmend = useCallback((on: boolean) => {
+    cancelAmendRead()
+    note('git amend', null)
+    setAmendOf(null)
+    if (!on) {
+      setAmendFlag(false)
+      return
+    }
+    if (story !== null) {
+      setAmendFlag(true)
+      return
+    }
+    if (project === null) return
+    if (checkboxRepo === undefined) {
+      setAmendFlag(true)
+      note('git amend', 'To load a commit message, select changes in one repository and check Amend again.')
+      return
+    }
+    if (checkboxRepoId === null) {
+      note('git amend', 'This repository has no commit to amend.')
+      return
+    }
+
+    // Cancel adoption of a stale response while the IPC read finishes in the background.
+    const read = new AbortController()
+    amendRead.current = read
+    setAmendLoading(true)
+    const isCurrent = () => !read.signal.aborted && checkboxRepoRef.current === checkboxRepoId
+    void (async () => {
+      const detail = await guarded('git amend', () => gitLog.detail(project, checkboxRepoId, 'HEAD'), isCurrent)
+      if (!isCurrent()) return
+      setAmendLoading(false)
+      if (detail === undefined) return
+      prepareAmend({
+        project,
+        repo: checkboxRepoId,
+        oid: detail.commit.oid,
+        shortOid: detail.commit.shortOid,
+        message: detail.message,
+      }, 'checkbox', isCurrent)
+    })()
+  }, [cancelAmendRead, note, story, project, checkboxRepo, checkboxRepoId, guarded, prepareAmend])
+
+  // The log and panel occupy different subtrees. Claim the request once when the store signals it.
+  const amendWanted = useSyncExternalStore(subscribeAmendRequest, amendPending, amendPendingServer)
   useEffect(() => {
     if (!amendWanted) return
     const request = claimAmend()
-    // Stale, or claimed by an earlier run of this effect. `claimAmend` spends an expired request
-    // rather than leaving it for the next mount to examine — see its header — so `null` here is
-    // ordinary and not an error worth a line on the panel.
     if (request === null) return
     if (project === null || request.project !== project) {
-      /*
-       * A request about a project this panel is not showing.
-       *
-       * Possible with two projects open: the sidebar follows the active project and a log tool
-       * window belongs to the one it was opened in. Refused rather than adopted, because
-       * prefilling a commit message from a repository that is not on screen would arm a rewrite
-       * of a HEAD the user cannot see — and refused *out loud*, because the alternative is the
-       * menu item doing nothing at all, which is the state it was disabled to avoid.
-       */
       note('git amend', 'Amend is for another project — open its window to amend that commit.')
       return
     }
-    // A previous refusal is answered by this request. `note` only lets the operation that wrote
-    // the line clear it, so without this the sentence above would be the one thing in the panel
-    // with no way out: nothing else is keyed `git amend`, so no later success would ever wipe it.
+    cancelAmendRead()
     note('git amend', null)
-    const plan = planAmend(messageRef.current, request)
-    if (plan.kind === 'adopt') {
-      adoptAmend(request)
-      return
-    }
-    setConfirm({
-      title: plan.title,
-      body: plan.body,
-      /*
-       * Empty, and this is the one caller of `ConfirmDestructive` where that is right.
-       *
-       * Rule 1 of that component is "name what would be lost, every path, not a count" — and
-       * what would be lost here is not a path. The list runs every entry through
-       * `basename`/`dirname`, so a draft reading `fix: handle a/b paths` would be drawn as the
-       * file `b paths` in the directory `fix: handle a`: the dialog misquoting the very text it
-       * is asking permission to destroy. So the draft is named in the body instead, quoted whole
-       * where it fits, which keeps the rule and drops only the formatting.
-       */
-      files: [],
-      confirmLabel: plan.confirmLabel,
-      run: () => adoptAmend(request),
-    })
-  }, [amendWanted, project, adoptAmend, note])
+    prepareAmend(request, 'log')
+  }, [amendWanted, project, cancelAmendRead, note, prepareAmend])
 
-  /**
-   * Which repository a reword is about, or `null` if this is not one.
-   *
-   * `amendOf.repo` when the log named a commit — the route this exists for. Otherwise the bare
-   * Amend checkbox, which means "HEAD", and only answers in a single-root project: with several
-   * roots there are several HEADs and picking one would rewrite whichever sorted first. In that
-   * case it stays `null`, `units` stays empty and Commit does nothing — which is why
-   * `model.ts::canCommit` is not the only gate, and why this is computed beside it rather than
-   * inside it.
-   */
-  const rewordRepo = useMemo(() => {
-    if (!amend) return null
-    const all = allRepos(view)
-    const named = amendOf !== null ? amendOf.repo : all.length === 1 ? (all[0]?.id ?? null) : null
-    if (named === null) return null
-    // An unborn branch has no commit to reword. Checked against the *named* repository rather
-    // than `canAmend`'s "some repository has a HEAD", which is the right question for the
-    // checkbox and the wrong one here: in a monorepo with one fresh root, `canAmend` is true
-    // while the root being reworded may be the empty one.
-    return all.some((r) => r.id === named && !r.branch.unborn) ? named : null
-  }, [amend, amendOf, view])
+  const amendStatus = amendLoading ? 'Loading commit message…'
+    : amend && amendOf?.source === 'checkbox' && units.some((unit) => unit.repo !== amendOf.repo)
+      ? 'Select changes in the repository being amended.'
+      : null
 
-  /** The ticks, split by repo, with the changelist named when they all came from one. */
-  const units = useMemo(
-    () => commitUnits(view, selected, rewordRepo),
-    [view, selected, rewordRepo],
-  )
   const generationScopes = units.map(unit => ({
     repo: unit.repo,
     selections: commitSelections(unit.repo, unit.paths),
@@ -1493,6 +1438,7 @@ export function useGitPanel(
   )
   const generateDisabledReason = draft.generating ? 'Generating a commit message…'
     : draft.generated !== null ? 'Accept or cancel the generated message first.'
+    : amendStatus !== null ? amendStatus
     : busy !== null ? 'Wait for the Git operation to finish.'
     : hasConflicts ? 'Resolve conflicts before generating a commit message.'
     : !hasChangesToDescribe ? 'Select changes to describe. A message-only amend has no changes.'
@@ -1538,7 +1484,8 @@ export function useGitPanel(
   const commit = useCallback(
     (push: boolean) => {
       const submitted = draftStore.get(draftScope)
-      if (project === null || units.length === 0 || submitted.generating || submitted.generated !== null) {
+      if (project === null || units.length === 0 || amendStatus !== null
+          || submitted.generating || submitted.generated !== null) {
         return
       }
       const submittedRevision = submitted.revision
@@ -1570,26 +1517,7 @@ export function useGitPanel(
             gitApi.commit(project, unit.repo, {
               message: submitted.message,
               amend,
-              /*
-               * The commit the log named, for the repository it named it in — and `null`
-               * everywhere else.
-               *
-               * `null` used to be unconditional here, with a comment saying this checkbox is
-               * *about* HEAD and cannot name anything else. That was true of the checkbox and
-               * has stopped being true of one path into it: the git log's *Amend…* is drawn on
-               * a row, so it does name a commit, and it arrives through
-               * `chrome/panelRequests.ts` with the oid. Sending it is not a formality —
-               * `cide_git::commit::require_amend_head` refuses anything but the tip with
-               * `GitError::NotHead`, and HEAD moves: another window commits, or a `git commit`
-               * is typed into a bash pane, between the menu opening and Commit being pressed.
-               * Without the oid that becomes a silent rewrite of the wrong commit.
-               *
-               * Per repository, because a `CommitUnit` is per repository and an oid is the tip
-               * of exactly one of them. A monorepo commit that amends across two roots sends
-               * the oid to the root it came from and `null` to the others, which is the
-               * checkbox's own meaning and the only honest answer for a repo nobody named a
-               * commit in.
-               */
+              // Pin the loaded message to the HEAD it came from.
               amendOf: amend && amendOf?.repo === unit.repo ? amendOf.oid : null,
               changelist: unit.changelist,
               // The whole file, unless the diff pane left a partial selection for it. This
@@ -1648,7 +1576,7 @@ export function useGitPanel(
         if (allOk && committed.length > 0) openPushDialog(project, committed)
       })()
     },
-    [project, units, view, diverged, amend, amendOf, guarded, note, refresh, draftStore, draftScope],
+    [project, units, view, diverged, amend, amendOf, amendStatus, guarded, note, refresh, draftStore, draftScope],
   )
 
   const unstage = useCallback(() => {
@@ -2561,6 +2489,8 @@ export function useGitPanel(
     generateDisabledReason,
     cancelGeneration,
     amend,
+    amendLoading,
+    amendStatus,
     /** Non-null exactly when Commit would reword — see the `useMemo` that computes it. */
     rewordRepo,
     amendOf,

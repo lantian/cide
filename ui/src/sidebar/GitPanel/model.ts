@@ -902,12 +902,8 @@ export function commitUnits(
    * with no units returns without doing anything, which would leave [`canCommit`] enabling a
    * button that silently does nothing. This is the one case that mints a unit from no files.
    *
-   * It must be *named*, and that is not a limitation to route around: `null` here means the
-   * Amend checkbox's own meaning, which is "HEAD", and in a multi-root project there are several
-   * HEADs and no honest way to pick one. A reword of an unnamed repository would rewrite
-   * whichever root happened to sort first. The log's *Amend…* always names one, which is the
-   * route this exists for; the bare checkbox reaches it only in a single-root project, where the
-   * caller passes the sole repository because there the answer is not a guess.
+   * A reword needs a repository. The caller supplies the repo of the loaded commit or the sole
+   * repo in the project. With several repos and no loaded commit, `null` leaves the units empty.
    */
   rewordRepo: RepoId | null = null,
 ): CommitUnit[] {

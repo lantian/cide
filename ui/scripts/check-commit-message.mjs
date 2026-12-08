@@ -39,6 +39,7 @@ let status = { repos: [repo('repo-a')] }
 let checkoutStatus = null
 const statusReads = []
 const shelfReads = []
+const detailReads = []
 const calls = []
 let generation = deferred()
 let commit = deferred()
@@ -76,6 +77,7 @@ window.__TAURI_INTERNALS__ = {
         ?? structuredClone(args.worktree ? checkoutStatus ?? status : status)
     }
     if (command === 'git_conflicts') return null
+    if (command === 'git_commit_detail') return detailReads.shift().promise
     if (command === 'git_shelf_list') return shelfReads.shift()?.promise ?? []
     if (command === 'claude_commit_message') return generation.promise
     if (command === 'claude_commit_message_cancel') return true
@@ -323,8 +325,117 @@ try {
   await close()
   status = { repos: [repo('reword-repo')] }
   await mount('reword-project')
-  await act(async () => current.setAmend(true))
+  const amendCheckbox = () => document.querySelector('[data-audit="gitFooter"] input[type="checkbox"]')
+  const commitButton = () => document.querySelector('[data-audit="gitCommit"]')
+  const lastCall = (command) => calls.findLast((call) => call.command === command)
+  const previous = {
+    commit: { oid: '1234567890abcdef1234567890abcdef12345678', shortOid: '12345678' },
+    message: 'Previous subject\n\nFull body.\n\nSigned-off-by: Example <example@example.com>\n',
+  }
+  const startAmend = async () => {
+    const read = deferred()
+    detailReads.push(read)
+    await click(amendCheckbox())
+    assert.equal(detailReads.length, 0, 'clicking Amend reads HEAD')
+    return read
+  }
+  assert.equal(lastCall('git_commit_detail'), undefined, 'mounting does not read commit detail')
+  let headRead = await startAmend()
+  assert.deepEqual(lastCall('git_commit_detail').args, {
+    project: 'reword-project', repo: 'reword-repo', rev: 'HEAD', parent: null,
+  })
+  assert.equal(amendCheckbox().checked, true)
+  assert.equal(commitButton().disabled, true)
+  assert.equal(byText('Commit and Push…').disabled, true)
+  await act(async () => headRead.resolve(previous))
+  assert.equal(textarea().value, previous.message)
+  assert.equal(amendCheckbox().parentElement.textContent.trim(), 'Amend 12345678')
   assert.equal(generateButton().disabled, true, 'message-only amend has no changes')
+  assert.equal(commitButton().disabled, false, 'a message-only amend is available')
+  await click(amendCheckbox())
+  assert.equal(textarea().value, previous.message, 'unticking preserves the textarea')
+
+  // An edit during the lookup is treated as a draft and shown in the replacement dialog.
+  await type('')
+  headRead = await startAmend()
+  await type('Draft typed during lookup')
+  await act(async () => headRead.resolve(previous))
+  assert.equal(textarea().value, 'Draft typed during lookup')
+  assert.equal(amendCheckbox().checked, false)
+  assert.ok(byText('Use 12345678’s message'))
+  await click(byText('Cancel'))
+  assert.equal(textarea().value, 'Draft typed during lookup')
+  assert.equal(amendCheckbox().checked, false)
+  headRead = await startAmend()
+  await act(async () => headRead.resolve(previous))
+  await click(byText('Use 12345678’s message'))
+  assert.equal(textarea().value, previous.message)
+  assert.equal(amendCheckbox().checked, true)
+  commit = deferred()
+  await click(commitButton())
+  assert.equal(lastCall('git_commit').args.request.amendOf, previous.commit.oid)
+  assert.equal(lastCall('git_commit').args.request.message, previous.message)
+  await act(async () => commit.reject({ kind: 'notHead', detail: { oid: previous.commit.oid, head: 'next' } }))
+  assert.equal(textarea().value, previous.message, 'a refused amend preserves the message')
+  await click(amendCheckbox())
+
+  headRead = await startAmend()
+  await act(async () => headRead.reject({ kind: 'git', detail: { detail: 'HEAD read failed' } }))
+  assert.equal(textarea().value, previous.message)
+  assert.equal(amendCheckbox().checked, false)
+  assert.ok(document.querySelector('[data-audit="gitUnavailable"]').textContent.includes('HEAD read failed'))
+
+  // A cancelled or superseded read cannot replace the message in either checkout.
+  await type('')
+  headRead = await startAmend()
+  await click(amendCheckbox())
+  await act(async () => headRead.resolve(previous))
+  assert.equal(textarea().value, '')
+  assert.equal(amendCheckbox().checked, false)
+  headRead = await startAmend()
+  checkoutStatus = { repos: [repo('checkout-repo')] }
+  await mount('reword-project', '/test/checkout-repo')
+  await act(async () => headRead.resolve(previous))
+  assert.equal(textarea().value, '')
+  const checkoutRead = await startAmend()
+  assert.equal(lastCall('git_commit_detail').args.repo, 'checkout-repo')
+  await act(async () => checkoutRead.resolve(previous))
+  await mount('reword-project')
+  assert.equal(textarea().value, '', 'the worktree lookup leaves the project draft alone')
+  checkoutStatus = null
+
+  // In a multi-repo project the ticks identify HEAD. Once loaded, Commit is scoped to that repo.
+  await close()
+  const secondRepo = repo('second-repo')
+  secondRepo.changelists[0].changes = [change('other-repo.txt')]
+  status = { repos: [repo('first-repo'), secondRepo] }
+  await mount('multi-repo-amend')
+  const priorDetail = lastCall('git_commit_detail')
+  await click(amendCheckbox())
+  assert.equal(lastCall('git_commit_detail'), priorDetail, 'an ambiguous amend does not read HEAD')
+  await click(amendCheckbox())
+  await pick('other-repo.txt')
+  headRead = await startAmend()
+  assert.equal(lastCall('git_commit_detail').args.repo, 'second-repo')
+  await pick('picked.txt')
+  await act(async () => headRead.resolve(previous))
+  assert.equal(textarea().value, '', 'changing the target discards a pending read')
+  assert.equal(amendCheckbox().checked, false)
+  await pick('picked.txt')
+  headRead = await startAmend()
+  await act(async () => headRead.resolve(previous))
+  await pick('picked.txt')
+  assert.equal(commitButton().disabled, true, 'a loaded message cannot be committed to another repo')
+  assert.equal(byText('Commit and Push…').disabled, true)
+  await pick('picked.txt')
+  assert.equal(commitButton().disabled, false)
+
+  await close()
+  const unbornRepo = repo('unborn-repo')
+  unbornRepo.branch.unborn = true
+  status = { repos: [unbornRepo] }
+  await mount('unborn-project')
+  assert.equal(amendCheckbox().disabled, true, 'an unborn branch has no message to load')
 
   // A task removed outside Changes must be recoverable without losing the rest of a commit.
   await close()
@@ -586,7 +697,7 @@ try {
   assert.equal(badgeCount(), 11, 'and that walk is what keeps it right')
   await close()
 
-  console.log('Commit panel: scoped drafts, partial selections, generation, refresh recovery, commit clearing and the badge\'s walks passed')
+  console.log('Commit panel: scoped drafts, partial selections, generation, amend prefill, refresh recovery, commit clearing and the badge\'s walks passed')
 } finally {
   if (root) await act(async () => root.unmount())
   dom.window.close()

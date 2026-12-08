@@ -427,20 +427,18 @@ export function GitPanelView({
           generationProgress={git.draft.progress}
           onGenerate={git.generateMessage}
           onCancelGeneration={git.cancelGeneration}
-          amend={git.amend}
-          /* The log's abbreviation, straight through — `null` for the checkbox's own meaning.
-             See `CommitBoxProps.amendOf` for why it is on the label rather than hidden. */
+          amend={git.amend || git.amendLoading}
           amendOf={git.amendOf?.shortOid ?? null}
           summary={summary}
-          canAmend={canAmend}
+          canAmend={git.amend || git.amendLoading || (canAmend && git.busy === null)}
           /* The rule is in `model.ts` so `check:git` can compile and run it — including
              the reword case, which is the one place Commit is live on an empty selection. */
           canCommit={git.draft.generated === null && canCommit({
             picked: git.picked.length,
             reword: git.rewordRepo !== null,
-            busy: git.busy,
+            busy: git.amendStatus ?? git.busy,
           })}
-          busy={git.busy}
+          busy={git.amendStatus ?? git.busy}
           onMessage={git.setMessage}
           onAmend={git.setAmend}
           onCommit={() => git.commit(false)}

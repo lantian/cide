@@ -116,10 +116,9 @@ pub fn commit(root: &Path, request: &CommitRequest) -> Result<CommitOutcome> {
     /*
      * M18 — the amend target is checked here, against the repository, before a byte is written.
      *
-     * `None` — the commit panel's Amend checkbox — is a no-op: that checkbox is *about* HEAD and
-     * cannot name anything else. The log's Amend sets it, and the check is against the
-     * repository rather than against the row the menu was opened on, because HEAD can move
-     * between the two.
+     * The Git panel sends the commit ID when it loads a message. The check reads the current
+     * HEAD from the repository because HEAD can move between loading the message and committing.
+     * With no ID, the amend uses the current HEAD.
      */
     require_amend_head(&repo, request.amend, request.amend_of.as_deref())?;
 

@@ -1,12 +1,6 @@
 /**
  * The commit footer, including the one-shot message generator.
  *
- * Ticking `Amend` does **not** prefill the message box. It used to say here that it did, from
- * a `headMessage` field the panel had invented; `cide_ipc::git::RepoChanges` carries no such
- * thing, and reading it per repo on every refresh would be a round trip for a string only ever
- * used when one checkbox is ticked. `git commit --amend` keeps HEAD's message when none is
- * given, so an empty box amends without rewriting the subject. See `useGitPanel::setAmend`.
- *
  * The summary (`2 modified`) is `--accent` in the mock. It is the one place that says what
  * the buttons are about to do, so it is also the element the buttons' accessible
  * description points at: a screen reader user pressing Commit hears which files.
@@ -32,19 +26,9 @@ export interface CommitBoxProps {
   canCommit: boolean
   /** Non-null while a command runs; shown in place of the summary. */
   busy: string | null
-  /** No HEAD to amend — an unborn branch. The checkbox is disabled rather than hidden. */
+  /** Whether the Amend checkbox is available. */
   canAmend: boolean
-  /**
-   * The commit the git log's *Amend…* named, abbreviated — or `null` for the checkbox's own
-   * meaning, which is "amend whatever HEAD is" and is the ordinary case.
-   *
-   * Drawn on the label, not hidden behind the tick. It changes what Commit writes — the oid goes
-   * out as `CommitRequest.amendOf` and `cide_git::commit` refuses if HEAD has moved past it —
-   * and nothing else in the panel would say so, which is the same argument the held-partials
-   * line above the tree makes: an invisible modifier on the button that rewrites history is not
-   * acceptable. It also tells a user who has come back to the panel five minutes later *which*
-   * commit they are about to rewrite, which is the question they will actually have.
-   */
+  /** The abbreviated commit ID when the message was loaded from a specific commit. */
   amendOf?: string | null | undefined
   onMessage: (text: string) => void
   onAmend: (on: boolean) => void
@@ -103,9 +87,6 @@ export function CommitBox(props: CommitBoxProps) {
             disabled={!props.canAmend}
             onChange={(e) => props.onAmend(e.currentTarget.checked)}
           />
-          {/* `Amend a1b2c3d` only while the log named one. Plain `Amend` is not a shorter
-              spelling of the same thing — it means "whatever HEAD is when I press Commit", and
-              the two differ exactly when it matters, which is when HEAD moved underneath. */}
           {props.amendOf ? `Amend ${props.amendOf}` : 'Amend'}
         </label>
         <span className={styles.summary} id={summaryId} data-audit="gitSummary" role={props.generating ? 'status' : undefined}>
