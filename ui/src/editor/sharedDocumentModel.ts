@@ -17,7 +17,7 @@ export interface DocumentSnapshot {
 }
 
 type Operation =
-  | { kind: 'edit'; before: string; changes: ChangeSet; selection?: EditorSelection; userEvent: string; isolated: boolean }
+  | { kind: 'edit'; before: string; changes: ChangeSet; startSelection: EditorSelection; selection: EditorSelection; userEvent: string; isolated: boolean }
   | { kind: 'undo' }
   | { kind: 'redo' }
   | { kind: 'saved'; text: string; stamp: DocumentSnapshot['stamp'] }
@@ -54,7 +54,7 @@ export class SharedDocumentModel {
   edit(tr: Transaction, source?: unknown): void {
     if (!tr.docChanged) return
     const op: Operation = { kind: 'edit', before: tr.startState.doc.toString(), changes: tr.changes,
-      selection: tr.newSelection, userEvent: tr.annotation(Transaction.userEvent) ?? 'input',
+      startSelection: tr.startState.selection, selection: tr.newSelection, userEvent: tr.annotation(Transaction.userEvent) ?? 'input',
       isolated: tr.annotation(isolateHistory) !== undefined }
     this.apply(op)
     this.pending.push(op)
@@ -102,16 +102,26 @@ export class SharedDocumentModel {
       this.savedText = this.state.doc.toString()
       this.stamp = op.stamp
     } else if (op.kind === 'undo' || op.kind === 'redo') {
-      (op.kind === 'undo' ? undo : redo)({ state: this.state, dispatch: tr => { this.state = tr.state } })
+      if (op.kind === 'undo') {
+        // Keep the actual end of a typing group available to redo, including replacements.
+        this.state = this.state.update({ selection: this.state.selection }).state
+      }
+      const command = op.kind === 'undo' ? undo : redo
+      command({ state: this.state, dispatch: tr => { this.state = tr.state } })
     } else {
       const current = this.state.doc.toString()
       // A different window won the CAS. Transform this edit over its changes, preserving
       // both windows' insertions rather than replacing the file with a stale full buffer.
       const remote = changesBetween(op.before, current)
       const changes = remote.empty ? op.changes : op.changes.map(remote)
-      const selection = remote.empty ? op.selection : undefined
+      const startSelection = op.startSelection.map(remote)
+      const selection = remote.empty ? op.selection : op.selection.map(remote.map(op.changes, true))
+      // History captures the starting selection from the state before the change.
+      if (!this.state.selection.eq(startSelection)) {
+        this.state = this.state.update({ selection: startSelection }).state
+      }
       this.state = this.state.update({ changes,
-        ...(selection ? { selection } : {}),
+        selection,
         annotations: [Transaction.userEvent.of(op.userEvent),
           ...(op.isolated ? [isolateHistory.of('full')] : [])],
       }).state

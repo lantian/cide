@@ -113,6 +113,24 @@ try {
   assert.equal(recovery.snapshot().stamp.mtimeNanos, 'old')
   assert.equal(recovery.dirty, true)
 
+  for (const head of [1800, 1804]) {
+    const original = 'line\n'.repeat(420)
+    const deep = new m.SharedDocumentModel(original)
+    let local = deep.state.update({ selection: { anchor: 1800, head } }).state
+    for (const char of 'word') {
+      const tr = local.update(local.replaceSelection(char), { userEvent: 'input.type' })
+      deep.edit(tr)
+      local = tr.state
+    }
+    deep.history('undo')
+    assert.equal(text(deep), original)
+    assert.equal(deep.state.selection.main.anchor, 1800)
+    assert.equal(deep.state.selection.main.head, head)
+    deep.history('redo')
+    assert.equal(text(deep), local.doc.toString())
+    assert.equal(deep.state.selection.main.head, 1804)
+  }
+
   const typing = new m.SharedDocumentModel('')
   typing.receive({ ...typing.snapshot(), version: 1 })
   for (const char of 'word') {

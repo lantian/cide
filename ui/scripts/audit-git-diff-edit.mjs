@@ -154,6 +154,21 @@ await withBrowserFixture('git-diff-edit-fixture.tsx', async ({ evaluate, until, 
   await until(`!${arrows}[1].hidden`)
   await pressArrow(1)
   await until("window.text().includes('row 401\\n') && window.text().includes('ROW 143\\n')")
+  for (const mode of ['Split', 'Unified']) {
+    await click(button(mode))
+    await until(`document.querySelector('[data-layout=${mode.toLowerCase()}] .cm-content')`)
+    const before = await evaluate('window.text()')
+    const pos = await evaluate(`${view}.state.doc.line(402).to`)
+    await evaluate(`${view}.dispatch({selection:{anchor:${pos}}, scrollIntoView:true}); ${view}.focus()`)
+    await send('Input.insertText', { text: 'typed' })
+    await matches(before.slice(0, pos) + 'typed' + before.slice(pos))
+    await key('z', 2)
+    await matches(before)
+    await until(`(() => {
+      const v = ${view}, caret = v.coordsAtPos(${pos}), box = v.scrollDOM.getBoundingClientRect()
+      return v.state.selection.main.head === ${pos} && caret && caret.top >= box.top && caret.bottom <= box.bottom
+    })()`)
+  }
   assert.deepEqual(errors, [])
   console.log('Git diff editing: split/unified, per-change restore, shared undo, CRLF save, autosave, staging and working-tree revision passed')
 })
