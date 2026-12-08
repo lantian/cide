@@ -183,6 +183,7 @@ export type CommitAction =
   | 'revert'
   | 'cherryPick'
   | 'reset'
+  | 'rename'
   | 'amend'
   | 'tag'
   | 'branch'
@@ -198,6 +199,7 @@ const ALL_ACTIONS: readonly CommitAction[] = [
   'revert',
   'cherryPick',
   'reset',
+  'rename',
   'amend',
   'tag',
   'branch',

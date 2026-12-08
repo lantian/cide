@@ -60,7 +60,8 @@
  * * **The dialog is local state, and this component runs it.** `ConfirmDestructive` calls neither
  *   `onCancel` nor `run` itself — there is no global confirmation store and `GitPanel.tsx` and
  *   `FileTree.tsx` both hold their own `ConfirmState | null`. See [`LogConfirm`].
- * * **Nothing refreshes the list afterwards, on purpose.** Every mutating command in
+ * * **Most actions rely on the watcher for a refresh.** Rename reloads immediately to reveal
+ *   the rewritten commit in the originating tab. Every mutating command in
  *   `cmd/git.rs` ends with `refreshed(…)` *and* moves a ref on disk, so the `cide://fs-changed`
  *   subscription below sees `.git/refs/…` change and re-fetches page one through the same
  *   throttle a `git commit` in a bash pane goes through. A second refresh here would be a second
@@ -176,6 +177,7 @@ import {
 } from './logModel'
 import { ChangedFileList, LogView, RangeDetails } from './LogView'
 import { FILTER_REQUEST_TTL_MS, useFilterRequests } from './logRequests'
+import { RenameCommitDialog } from './RenameCommitDialog'
 import styles from './LogView.module.css'
 
 /* ------------------------------------------------------------------------------------------
@@ -183,7 +185,7 @@ import styles from './LogView.module.css'
  * --------------------------------------------------------------------------------------- */
 
 /** One outstanding "show me this commit". */
-interface RevealRequest {
+interface RevealTarget {
   readonly project: ProjectId
   /**
    * The repository the oid lives in.
@@ -210,6 +212,9 @@ interface RevealRequest {
    * send if it ever grew one.
    */
   readonly file: string | null
+}
+
+interface RevealRequest extends RevealTarget {
   /** `Date.now()` at the request, for the TTL. See [`REVEAL_TTL_MS`]. */
   readonly at: number
   /**
@@ -559,7 +564,7 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
    * A ref and not state: nothing renders from it, and putting it in state would re-render the
    * whole list on a value that only a button's `onClick` ever reads.
    */
-  const lastReveal = useRef<RevealRequest | null>(null)
+  const lastReveal = useRef<RevealTarget | null>(null)
   // Captured once per load rather than read per render: `when` only needs to know which year is
   // "this" one, and a `Date.now()` in the render path would make every row's output depend on
   // when React happened to re-run it.
@@ -1074,8 +1079,9 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
    *      where it is not and a button that re-roots the walk at it.
    *   3. it does not resolve → say so.
    *
-   * # Only the Log tab answers, and only once its first page has landed
+   * # A reveal waits for its destination tab and the loaded page
    *
+   * A rename queues its reveal in the originating tab. For external requests,
    * `path !== null` is a History tab, which is a different question — and it may well be the
    * mounted one at the instant the request is parked, since the caller's `tool_window_activate`
    * has to round-trip through Rust and back before the Log tab exists. A History tab that
@@ -1094,14 +1100,18 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
    * user pressed the button to get away from, and the walk that was about to start would land on
    * a tab with nothing left to reveal.
    */
-  const pending = useRevealRequests((s) => s.pending)
+  const externalReveal = useRevealRequests((s) => s.pending)
+  const [localReveal, setLocalReveal] = useState<RevealTarget | null>(null)
+  const pending = localReveal ?? (path === null ? externalReveal : null)
   useEffect(() => {
     if (pending === null || pending.project !== project) return
-    if (path !== null) return
     if (busy || !sameFilter(typed, applied)) return
-    useRevealRequests.getState().clear(pending)
-    // Stale: parked for a Log tab that never opened, and now being spent on an unrelated visit.
-    if (Date.now() - pending.at > REVEAL_TTL_MS) return
+    if (localReveal !== null) {
+      setLocalReveal(null)
+    } else if (externalReveal !== null) {
+      useRevealRequests.getState().clear(externalReveal)
+      if (Date.now() - externalReveal.at > REVEAL_TTL_MS) return
+    }
     lastReveal.current = pending
 
     const { oid, repo } = pending
@@ -1145,7 +1155,7 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
         setSelectedRepo(null)
         setReveal({ kind: 'missing', oid })
       })
-  }, [pending, project, path, busy, typed, applied, rows, onSelect, selectOnly])
+  }, [pending, localReveal, externalReveal, project, busy, typed, applied, rows, onSelect, selectOnly])
 
   /*
    * A parked filter — a folder's history, or *View commits* on a pull's notice.
@@ -1177,7 +1187,7 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
   const onFindCommit = useCallback(() => {
     const asked = lastReveal.current
     if (asked === null) return
-    requestLogReveal(asked.project, asked.repo, asked.oid)
+    setLocalReveal({ ...asked, file: null })
     setTyped(findCommitFilter(asked.oid))
   }, [])
 
@@ -1708,6 +1718,7 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
   const [confirm, setConfirm] = useState<LogConfirm | null>(null)
   const [chosen, setChosen] = useState<string | null>(null)
   const [optionOn, setOptionOn] = useState(SHELVE_FIRST_DEFAULT)
+  const [renameRow, setRenameRow] = useState<CommitRow | null>(null)
   /** The name prompt on screen — *New branch from here…* or *Tag…* — or `null`. */
   const [prompt, setPrompt] = useState<NamePrompt | null>(null)
 
@@ -2030,6 +2041,7 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
           revert: () => runReplay('revert', repo, row, null),
           cherryPick: () => runReplay('cherryPick', repo, row, null),
           reset: () => askReset(repo, row),
+          rename: () => setRenameRow(row),
           /*
            * Through the dispatcher's seam and not straight to `setPrompt`, so that the menu, the
            * palette row and any future binding all open the *same* dialog. The `false` arm cannot
@@ -2301,6 +2313,19 @@ export function LogTab({ project, tab, repo, path }: LogTabProps) {
             const act = confirm.run
             setConfirm(null)
             act(picked, optionOn)
+          }}
+        />
+      )}
+      {renameRow !== null && (
+        <RenameCommitDialog
+          project={project}
+          repo={renameRow.repo}
+          target={renameRow.oid}
+          onCancel={() => setRenameRow(null)}
+          onSaved={(oid) => {
+            setRenameRow(null)
+            load(false, rowsRef.current.length)
+            setLocalReveal({ project, repo: renameRow.repo, oid, file: null })
           }}
         />
       )}

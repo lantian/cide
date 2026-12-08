@@ -74,6 +74,7 @@ export interface CommitMenuActions {
   revert: () => void
   cherryPick: () => void
   reset: () => void
+  rename: () => void
   tag: () => void
   branch: () => void
   detach: () => void
@@ -273,6 +274,7 @@ export function commitMenu(input: CommitMenuInput): CommitMenuEntry[] {
   if (has('cherryPick')) entries.push({ id: 'cherryPick', label: 'Cherry-pick', run: on.cherryPick })
   entries.push({ kind: 'separator' })
   if (has('reset')) entries.push({ id: 'reset', label: 'Reset here…', danger: true, run: on.reset })
+  if (has('rename')) entries.push({ id: 'rename', label: 'Rename commit…', run: on.rename })
   if (has('amend')) {
     entries.push(
       on.amend === undefined

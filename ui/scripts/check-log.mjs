@@ -2416,6 +2416,7 @@ try {
         revert: () => fired.push('revert'),
         cherryPick: () => fired.push('cherryPick'),
         reset: () => fired.push('reset'),
+        rename: () => fired.push('rename'),
         tag: () => fired.push('tag'),
         branch: () => fired.push('branch'),
         detach: () => fired.push('detach'),
@@ -2452,12 +2453,12 @@ try {
       [
         'compareWorkingTree', 'compareWith',
         '--', 'revert', 'cherryPick',
-        '--', 'reset', 'amend',
+        '--', 'reset', 'rename', 'amend',
         '--', 'tag', 'branch',
         '--', 'detach',
         '--', 'copyOid',
       ],
-      'the tip row with one commit selected draws ten lines in five groups: read this against '
+      'the tip row with one commit selected groups the actions: read this against '
         + 'something, apply this patch elsewhere, rewrite what is here, point a new ref at it, go '
         + 'and stand on it — and then copy its name',
     )
@@ -2472,7 +2473,7 @@ try {
       [
         'compareWorkingTree', 'compareWith',
         '--', 'revert', 'cherryPick',
-        '--', 'reset',
+        '--', 'reset', 'rename',
         '--', 'tag', 'branch',
         '--', 'detach',
         '--', 'copyOid',
@@ -2489,13 +2490,14 @@ try {
         'Revert',
         'Cherry-pick',
         'Reset here…',
+        'Rename commit…',
         'Amend…',
         'Tag…',
         'New branch from here…',
         'Check out this commit (detached)',
         'Copy revision number',
       ],
-      'the labels, verbatim. Four of them end in an ellipsis and six do not, and the difference '
+      'the labels, verbatim. The ellipsis '
         + 'is the promise: a `…` means something will ask before anything happens',
     )
 
@@ -2710,7 +2712,7 @@ try {
 
     // --- what each line runs ------------------------------------------------------------------------
 
-    for (const id of ['revert', 'cherryPick', 'reset', 'tag', 'branch', 'detach']) {
+    for (const id of ['revert', 'cherryPick', 'reset', 'rename', 'tag', 'branch', 'detach']) {
       const probe = spy()
       const entries = cm.commitMenu({
         row: commitRow(HEAD_OID),

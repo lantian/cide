@@ -290,14 +290,14 @@ try {
 
   // --- which actions a row offers --------------------------------------------------------------
 
-  const EVERYTHING = ['revert', 'cherryPick', 'reset', 'amend', 'tag', 'branch', 'detach']
+  const EVERYTHING = ['revert', 'cherryPick', 'reset', 'rename', 'amend', 'tag', 'branch', 'detach']
   const WITHOUT_AMEND = EVERYTHING.filter((a) => a !== 'amend')
 
-  eq(A.actionsFor(row(), FULL), EVERYTHING, 'the HEAD row offers all seven actions, amend included')
+  eq(A.actionsFor(row(), FULL), EVERYTHING, 'the HEAD row offers all eight actions, amend included')
   eq(
     A.actionsFor(row({ oid: OTHER, shortOid: '0f1e2d3c' }), FULL),
     WITHOUT_AMEND,
-    'every other row offers the same six — amend is the only line that is ever missing',
+    'every other row offers the same seven — amend is the only line that is ever missing',
   )
   eq(
     A.actionsFor(row(), FULL).filter((a) => !WITHOUT_AMEND.includes(a)),

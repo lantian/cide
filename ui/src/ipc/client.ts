@@ -3896,6 +3896,7 @@ export const revisionDiff = {
  * --------------------------------------------------------------------------------------- */
 import type {
   DetachOutcome,
+  RenameCommitPreview,
   ReplayOutcome,
   ReplayRequest,
   ResetOutcome,
@@ -3906,6 +3907,12 @@ import type {
 } from './generated'
 
 export const commitActions = {
+  renamePreview: (project: ProjectId, repo: RepoId, target: string) =>
+    invoke<RenameCommitPreview>('git_rename_commit_preview', { project, repo, target }),
+
+  rename: (project: ProjectId, repo: RepoId, target: string, subject: string, expected: RenameCommitPreview) =>
+    invoke<string>('git_rename_commit', { project, repo, target, subject, expected }),
+
   /**
    * Apply a commit's patch **inverted** onto HEAD — the log's *Revert*.
    *
