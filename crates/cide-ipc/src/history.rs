@@ -1240,6 +1240,18 @@ pub struct ReplayOutcome {
     pub conflicts: Vec<String>,
 }
 
+/// The current branch and publication warning the user saw before renaming a commit.
+/// `published_on` names the push destination (remote/branch) if its tracking ref contains the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RenameCommitPreview {
+    pub branch: String,
+    pub tip: String,
+    pub subject: String,
+    pub published_on: Option<String>,
+}
+
 /// How far back a reset moves the index and the working tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

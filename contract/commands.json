@@ -193,6 +193,8 @@
   "git_pull",
   "git_push",
   "git_push_plan",
+  "git_rename_commit",
+  "git_rename_commit_preview",
   "git_repos",
   "git_reset",
   "git_reset_preview",

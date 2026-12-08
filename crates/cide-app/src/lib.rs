@@ -591,6 +591,8 @@ pub fn run() {
             // `git_branch_create` with a `startPoint`. See `cmd/git.rs`'s block header.
             cmd::git::git_revert,
             cmd::git::git_cherry_pick,
+            cmd::git::git_rename_commit_preview,
+            cmd::git::git_rename_commit,
             cmd::git::git_reset_preview,
             cmd::git::git_reset,
             cmd::git::git_tag_create,

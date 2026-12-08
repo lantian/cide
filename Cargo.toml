@@ -118,6 +118,7 @@ crossbeam-channel = "0.5.16"
 
 # --- git / fs / search ---
 git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2", "vendored-openssl"] }
+encoding_rs = "0.8"
 notify = "8.2.0"
 notify-debouncer-full = "0.7.0"
 ignore = "0.4.33"
