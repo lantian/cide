@@ -12,6 +12,7 @@ cide-ipc = { workspace = true }
 # "where does cide keep things" waiting to drift from the first.
 cide-core = { workspace = true }
 git2 = { workspace = true }
+encoding_rs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

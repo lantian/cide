@@ -1650,6 +1650,41 @@ pub async fn git_reset_preview(
     .await
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub async fn git_rename_commit_preview(
+    state: State<'_, WorkspaceState>,
+    project: ProjectId,
+    repo: RepoId,
+    target: String,
+) -> Result<cide_ipc::history::RenameCommitPreview> {
+    let roots = roots(&state, project)?;
+    blocking(move || {
+        let root = repo_root(&roots, repo)?;
+        cide_git::rename_commit::preview(&root, &target)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn git_rename_commit(
+    app: tauri::AppHandle,
+    state: State<'_, WorkspaceState>,
+    project: ProjectId,
+    repo: RepoId,
+    target: String,
+    subject: String,
+    expected: cide_ipc::history::RenameCommitPreview,
+) -> Result<String> {
+    let roots = roots(&state, project)?;
+    blocking(move || {
+        let root = repo_root(&roots, repo)?;
+        let oid = cide_git::rename_commit::rename(&root, &target, &subject, &expected)?;
+        let _ = refreshed(&app, &roots, project, &root);
+        Ok(oid)
+    })
+    .await
+}
+
 /// Move `HEAD` — and, per [`ResetKind`], the index and the working tree.
 ///
 /// **A `hard` reset destroys uncommitted work.** This handler does not confirm, for
