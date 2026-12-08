@@ -20,7 +20,7 @@ const w = window as any, path = '/project/example.ts'
 const long = new URLSearchParams(location.search).has('long')
 const base = long ? Array.from({ length: 420 }, (_, index) => 'row ' + index + '\n').join('') : 'zero\none\ntwo\nthree\nfour\n'
 const index = base.replace('zero', 'staged')
-const start = long ? index.replace('row 4\n', 'ROW 4\n').replace('row 401\n', 'ROW 401\n') :
+const start = long ? index.replace('row 143\n', 'ROW 143\n').replace('row 401\n', 'ROW 401\n') :
   index.replace('one', 'ONE').replace('three', 'THREE')
 let disk = start.replaceAll('\n', '\r\n'), version = 1, snapshot: any
 const spec = { title: 'example.ts', oldPath: 'example.ts', newPath: 'example.ts',
@@ -36,7 +36,7 @@ diag.log = async () => {}
 file.read = async () => ({ path, text: disk, writable: true, stamp: stamp() }) as any
 function stamp() { return { mtimeNanos: String(version), len: disk.length } }
 file.write = async (_, next) => { disk = next; version++; return stamp() }
-file.position = async () => null
+file.position = async () => long ? { path, line: 390, column: 1, topLine: 385, folds: [] } as any : null
 file.backupRead = async () => null
 file.setDirty = async (_, __, dirty) => { w.dirty = dirty; return { rev: 1 } }
 settings.get = async () => boot.workspace.settings

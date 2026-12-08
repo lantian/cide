@@ -832,16 +832,22 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       scroller.dataset.side = 'new'
       setRightCol(scroller)
     }
+    const key = layout === 'split' ? 'new' : 'unified'
+    scroller.scrollTop = scrollMemo.current[key]
     editing.requestMeasure()
+    const remember = () => { scrollMemo.current[key] = scroller.scrollTop }
+    scroller.addEventListener('scroll', remember)
     return () => {
+      scroller.removeEventListener('scroll', remember)
       delete scroller.dataset.audit
       delete scroller.dataset.side
       setRightCol(col => col === scroller ? null : col)
     }
   }, [editing, visible, layout])
   const echoes = useRef<Set<'left' | 'right'>>(new Set())
+  const syncedEditor = useRef<HTMLElement | null>(null)
   const syncKey = useRef({})
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (leftCol === null || rightCol === null || split === null) return
     const spans = rowSpans(split.runs)
     const key = syncKey.current
@@ -912,6 +918,8 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
       echoSet.add(fromName === 'left' ? 'right' : 'left')
       to.scrollTop = want
     }
+    if (editing && rightCol === editing.scrollDOM && syncedEditor.current !== rightCol) follow('left')
+    syncedEditor.current = editing?.scrollDOM === rightCol ? rightCol : null
     const onLeft = (): void => follow('left')
     const onRight = (): void => follow('right')
     leftCol.addEventListener('scroll', onLeft, { passive: true })
@@ -1087,22 +1095,25 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
    * `scrollIntoView` walks *ancestor* scrollers as well, which in this app can move the tab
    * content and the window under a reader who asked for the next change in one pane.
    */
-  const lastStep = useRef({ currentChange, layout })
-  useEffect(() => {
-    const stepped = lastStep.current.currentChange !== currentChange || lastStep.current.layout !== layout
-    lastStep.current = { currentChange, layout }
-    if (root === null || currentAnchor === null || (!stepped && editing?.hasFocus && file.unsaved)) return
+  const lastStep = useRef<{ currentChange: number; layout: DiffView } | null>(null)
+  useLayoutEffect(() => {
+    if (!currentAnchor) {
+      lastStep.current = null
+      return
+    }
+    if (!visible || !root || !root.clientHeight) return
+    if (lastStep.current?.currentChange === currentChange && lastStep.current.layout === layout) return
     const first = root.querySelector<HTMLElement>(
       `[data-at="${currentAnchor.first.hunk}:${currentAnchor.first.at}"]`,
     )
     if (first === null) {
-      centerVirtualRow(root, `[data-at="${currentAnchor.first.hunk}:${currentAnchor.first.at}"]`)
+      if (centerVirtualRow(root, `[data-at="${currentAnchor.first.hunk}:${currentAnchor.first.at}"]`)) lastStep.current = { currentChange, layout }
       return
     }
     const scroller = first.closest<HTMLElement>('[data-audit="gitDiffScroller"]')
     if (scroller === null) return
     const last =
-      root.querySelector<HTMLElement>(
+      scroller.querySelector<HTMLElement>(
         `[data-at="${currentAnchor.last.hunk}:${currentAnchor.last.at}"]`,
       ) ?? first
     /*
@@ -1124,10 +1135,14 @@ export function GitDiffView(props: GitDiffViewProps): ReactNode {
     // a run taller than the viewport, which is the case centring gets wrong: it would put the
     // start of a 200-line block off the top of the screen.
     const want = height >= view - SCROLL_PAD * 2 ? top - SCROLL_PAD : top - (view - height) / 2
+    if (!view) return
+    lastStep.current = { currentChange, layout }
     scroller.scrollTop = Math.max(0, Math.min(want, scroller.scrollHeight - view))
+    const side = scroller.dataset.side
+    scrollMemo.current[side === 'old' || side === 'new' ? side : 'unified'] = scroller.scrollTop
     // `model` and `blame` are in the list because both change every row's geometry; the effect
     // and not the click handler, so `data-current` is committed and the scroll lands together.
-  }, [root, currentChange, currentAnchor, layout, model, blame, editing, file.unsaved])
+  }, [root, visible, currentChange, currentAnchor, layout, leftCol, rightCol, editing])
 
   /*
    * Announcing this diff to `navigate.nextChange` / `navigate.prevChange`. (M25)

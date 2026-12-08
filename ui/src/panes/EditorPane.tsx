@@ -1532,8 +1532,8 @@ export function EditorPane({
             ceilingMs: AUTOSAVE_CEILING_MS,
             allow: allowAutosave,
           }}
-          at={load.at}
-          onView={reportPosition}
+          at={onFileView ? null : load.at}
+          onView={onFileView ? undefined : reportPosition}
           onSaveHandle={registerSaveHandle}
           symbols={outline}
           onDocChanged={(read) => {

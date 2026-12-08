@@ -142,11 +142,18 @@ await withBrowserFixture('git-diff-edit-fixture.tsx', async ({ evaluate, until, 
 
   const url = await evaluate("location.origin + '/?long'")
   await send('Page.navigate', { url })
-  await until(`${arrows}.length === 2 && ${arrows}[1].hidden`)
+  await until(`${arrows}.length === 2 && !${arrows}[0].hidden && ${arrows}[1].hidden`)
+  await until(`['old', 'new'].every(side => {
+    const column = document.querySelector('[data-audit=gitDiffScroller][data-side=' + side + ']')
+    const row = column?.querySelector('[data-diff-' + side + '="144"]')
+    if (!row) return false
+    const box = column.getBoundingClientRect(), change = row.getBoundingClientRect()
+    return change.top >= box.top && change.bottom <= box.bottom
+  })`)
   await click("document.querySelector('[data-audit=gitDiffStep][data-delta=next]')")
   await until(`!${arrows}[1].hidden`)
   await pressArrow(1)
-  await until("window.text().includes('row 401\\n') && window.text().includes('ROW 4\\n')")
+  await until("window.text().includes('row 401\\n') && window.text().includes('ROW 143\\n')")
   assert.deepEqual(errors, [])
   console.log('Git diff editing: split/unified, per-change restore, shared undo, CRLF save, autosave, staging and working-tree revision passed')
 })
