@@ -5370,10 +5370,14 @@ try {
     }
 
     const paneSrc = stripJs(readFileSync('src/panes/EditorPane.tsx', 'utf8'))
+    const surfaceProps = paneSrc.split('<EditorSurface')[1]?.split('/>')[0] ?? ''
     ok(
-      /at=\{load\.at\}/.test(paneSrc) && /onView=\{reportPosition\}/.test(paneSrc),
-      'EditorPane feeds the surface both halves — an unfed prop is this project\'s most-repeated ' +
-        'defect, and it passes every test of the code around it',
+      /\bat=\{onFileView \? null : load\.at\}/.test(surfaceProps),
+      'EditorSurface restores the saved position only when the diff does not own the view',
+    )
+    ok(
+      /\bonView=\{onFileView \? undefined : reportPosition\}/.test(surfaceProps),
+      'EditorSurface reports the position only when the diff does not own the view',
     )
     ok(
       /fileApi\.position\(path\)/.test(paneSrc) && /Promise\.all\(/.test(paneSrc),
