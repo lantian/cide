@@ -57,6 +57,7 @@ try {
     [
       'node_modules/typescript/bin/tsc',
       'src/terminal/keys.ts',
+      'src/terminal/childDrags.ts',
       'src/terminal/clipboardHost.ts',
       '--outDir', out,
       '--module', 'esnext',
@@ -69,8 +70,8 @@ try {
   )
 
   const { SHIFT_ENTER, terminalKeyBytes, terminalClipboardAction, terminalOpensFind } =
-    await import(`file://${join(out, 'keys.js')}`)
-  const { attachTerminalClipboard } = await import(`file://${join(out, 'clipboardHost.js')}`)
+    await import(`file://${join(out, 'terminal/keys.js')}`)
+  const { attachTerminalClipboard } = await import(`file://${join(out, 'terminal/clipboardHost.js')}`)
 
   /** A `TerminalKeyEvent`, with every modifier off unless named. */
   const ev = (spec) => ({
@@ -252,16 +253,51 @@ try {
 
   // opencode's own selection: a drag under mouse tracking goes to the child, xterm has no
   // selection, and Ctrl+C used to interrupt the program the user was copying from.
-  eq(
-    terminalClipboardAction(ev({ key: 'c', ctrl: true }), {
-      selection: '',
-      kind: 'shell',
-      childSelection: true,
-    }),
-    { kind: 'swallow' },
-    'Ctrl+C right after a drag the child received is swallowed, not an interrupt — the child ' +
-      'copied its own selection, and ETX would kill the turn the user was copying from',
-  )
+  const { watchChildDrags } = await import(`file://${join(out, 'terminal/childDrags.js')}`)
+  const dragDom = new JSDOM('<div id="terminal"><textarea></textarea></div>')
+  try {
+    const { document, KeyboardEvent, MouseEvent } = dragDom.window
+    const terminal = document.getElementById('terminal')
+    const textarea = terminal.querySelector('textarea')
+    const tracker = watchChildDrags({
+      element: terminal,
+      modes: { mouseTrackingMode: 'drag' },
+      loadAddon() {},
+    }, document)
+    const actions = []
+    for (const type of ['keydown', 'keyup']) {
+      textarea.addEventListener(type, event => {
+        actions.push(terminalClipboardAction(event, {
+          kind: 'shell', selection: '', childSelection: tracker.take(event),
+        }))
+      })
+    }
+    const drag = () => {
+      for (const [type, clientX] of [['mousedown', 10], ['mousemove', 60], ['mouseup', 60]]) {
+        terminal.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }))
+      }
+    }
+    const key = (type, key, ctrlKey) =>
+      textarea.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key, ctrlKey }))
+    const ctrlC = () => {
+      key('keydown', 'Control', true)
+      key('keydown', 'c', true)
+      key('keyup', 'c', true)
+      key('keyup', 'Control', false)
+    }
+    drag()
+    ctrlC()
+    ctrlC()
+    eq(actions, [null, { kind: 'swallow' }, null, null, null, null, null, null],
+      'the Control keydown preserves the drag for C, and the next Ctrl+C interrupts')
+    actions.length = 0
+    drag()
+    key('keydown', 'x', false)
+    ctrlC()
+    eq(actions, [null, null, null, null, null], 'typing after a drag restores normal interrupts')
+  } finally {
+    dragDom.window.close()
+  }
   eq(
     terminalClipboardAction(ev({ key: 'c', ctrl: true }), {
       selection: '\n',

@@ -158,10 +158,8 @@ export interface ClipboardFacts {
   selection: string
   kind: TerminalPaneKind
   /**
-   * The last thing the pointer did in this pane was a drag the *child* received — xterm had
-   * forwarded it as mouse reports because the program turned mouse tracking on — and no key or
-   * press has come since. See the Ctrl+C branch of [`terminalClipboardAction`]. Optional so a
-   * caller with no pointer to speak of reads as "no".
+   * The child received the last drag through mouse tracking. A new pointer press or
+   * non-modifier keydown consumes this flag.
    */
   childSelection?: boolean
 }
@@ -282,7 +280,7 @@ export function terminalClipboardAction(
      *
      * Swallow, don't copy: the text is not ours to read (the child may write the clipboard
      * natively rather than by OSC 52), and it is already on the clipboard. The flag is
-     * consumed by this very keystroke (`xterm.ts` clears it on every keydown), so a second
+     * consumed by this very keystroke (a modifier keydown leaves it pending), so a second
      * Ctrl+C interrupts — an accidental drag costs one extra press, never the interrupt.
      *
      * Not keyed on the harness, and deliberately: the frontend only knows an opencode pane

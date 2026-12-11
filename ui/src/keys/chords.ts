@@ -64,11 +64,10 @@ const MODIFIER_KEYS = new Set([
   'FnLock',
   'Hyper',
   'Super',
-  // Composition in progress (fcitx5, ibus). The keystroke belongs to the input method.
-  'Dead',
-  'Process',
-  'Unidentified',
 ])
+
+// The keymap also ignores keys owned by an input method (fcitx5, ibus).
+const COMPOSITION_KEYS = new Set(['Dead', 'Process', 'Unidentified'])
 
 /**
  * `KeyboardEvent.code` values with a stable name, for keys whose `code` is not derivable.
@@ -188,9 +187,13 @@ function nameFromCode(code: string): string | null {
   return null
 }
 
+export function isModifierKey(key: string): boolean {
+  return MODIFIER_KEYS.has(key)
+}
+
 /** True when this keystroke is a modifier being held rather than a chord being pressed. */
 export function isModifierStroke(ev: KeyStroke): boolean {
-  return MODIFIER_KEYS.has(ev.key)
+  return isModifierKey(ev.key) || COMPOSITION_KEYS.has(ev.key)
 }
 
 /**
