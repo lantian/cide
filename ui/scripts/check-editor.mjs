@@ -3822,6 +3822,40 @@ try {
       ...historyKeymap,
       indentWithTab,
     ]
+    {
+      const { EditorSelection, EditorState } = require('@codemirror/state')
+      const cut = composed.find(binding => binding.linux === 'Ctrl-x')
+      ok(
+        cut?.run && !cut.key && !cut.mac && !cut.win && !cut.preventDefault,
+        'the WebKitGTK Cut binding applies on Linux and allows native fallthrough',
+      )
+      const webKitGtk = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 Safari/605.1.15'
+      const chromium = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0'
+      const caret = EditorSelection.single(2)
+      const multipleCarets = EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(4)])
+      for (const [label, userAgent, selection, readOnly, handled] of [
+        ['a caret in WebKitGTK', webKitGtk, caret, false, true],
+        ['multiple carets in WebKitGTK', webKitGtk, multipleCarets, false, true],
+        ['selected text in WebKitGTK', webKitGtk, EditorSelection.single(2, 3), false, false],
+        ['a read-only buffer', webKitGtk, caret, true, false],
+        ['Chromium', chromium, caret, false, false],
+      ]) {
+        const commands = []
+        const state = EditorState.create({
+          doc: 'a\nb\nc', selection,
+          extensions: [EditorState.readOnly.of(readOnly), EditorState.allowMultipleSelections.of(true)],
+        })
+        const ownerDocument = {
+          defaultView: { navigator: { userAgent } },
+          execCommand(command) {
+            commands.push(command)
+            return false // WebKitGTK can return false after CodeMirror handled the event.
+          },
+        }
+        eq(cut?.run?.({ state, contentDOM: { ownerDocument } }), handled, `Ctrl+X handles ${label}`)
+        eq(commands, handled ? ['cut'] : [], `Ctrl+X invokes the document command for ${label}`)
+      }
+    }
     for (const chord of ['Mod-z', 'Mod-y', 'Mod-u']) {
       const claiming = composed.filter((b) => b.key === chord)
       eq(claiming.length, 1, `exactly one binding in the composed editor keymap claims ${chord}`)

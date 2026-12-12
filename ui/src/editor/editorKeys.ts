@@ -18,7 +18,7 @@ import { findNext, gotoLine, searchKeymap, selectNextOccurrence } from '@codemir
 import type { KeyBinding } from '@codemirror/view'
 
 /**
- * The three line commands every editable surface gets: duplicate it, and move it up or down.
+ * Shared line-editing shortcuts for CodeMirror surfaces.
  *
  * # Ctrl+D — duplicate the line, or the selection. IDEA's chord for IDEA's command.
  *
@@ -95,6 +95,20 @@ import type { KeyBinding } from '@codemirror/view'
  * was built to fix goes on happening for anyone who never reads a keymap — which is everyone.
  */
 export const lineEditKeymap: readonly KeyBinding[] = [
+  {
+    linux: 'Ctrl-x',
+    run(view) {
+      if (view.state.readOnly || view.state.selection.ranges.some(range => !range.empty)) return false
+      const doc = view.contentDOM.ownerDocument
+      const userAgent = doc.defaultView?.navigator.userAgent ?? ''
+      if (!userAgent.includes('AppleWebKit/') || userAgent.includes('Chrome/')) return false
+
+      // WebKitGTK can emit two cut events for one Ctrl+X with a collapsed selection.
+      // The document command emits one and preserves CodeMirror's linewise clipboard and undo.
+      doc.execCommand('cut')
+      return true
+    },
+  },
   { key: 'Mod-d', run: copyLineDown, preventDefault: true },
   { key: 'Mod-Alt-d', run: copyLineUp, preventDefault: true },
   { key: 'Mod-Shift-ArrowUp', mac: 'Mod-Alt-Shift-ArrowUp', run: moveLineUp },
