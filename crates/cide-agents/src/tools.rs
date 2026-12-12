@@ -295,6 +295,16 @@ pub mod tool {
     /// Ask the project's window to run one registry command, as the palette would. (M134)
     pub const COMMAND_RUN: &str = "cide_command_run";
 
+    /// Project role management and task assignment share the subagents switch.
+    /// The global provider and pool settings and ad hoc tabs are independent.
+    pub fn requires_roles(name: &str) -> bool {
+        name.starts_with("cide_agent_") || name.starts_with("cide_agents_") || name == TASK_ASSIGN
+    }
+
+    pub fn has_assignee(name: &str) -> bool {
+        matches!(name, TASK_LIST | TASK_CREATE | TASK_UPDATE)
+    }
+
     /// The request and task vocabulary served to dispatched runs.
     ///
     /// Read → write, and inside each half the cheap call first: it is the order a model skims,
@@ -515,18 +525,8 @@ pub enum Notify {
 /// is built from this and the parser accepts exactly this, so they cannot disagree.
 const NOTIFIES: &[Notify] = &[Notify::Here, Notify::Main, Notify::None];
 
-/// Which of the two ways of starting work this project takes right now. (M104)
-///
-/// # Why there is a rule at all, rather than two tools an orchestrator picks between
-///
-/// Both start a harness on a piece of work in a worktree of its own, so a model holding both would
-/// pick by whatever its last turn happened to mention — and the two are not interchangeable. A
-/// dispatched run is a **role**: the project's author wrote down who does this kind of work, on
-/// what CLI and model, with what prompt, and cide tracks it, reviews it and integrates it. A
-/// session is a plain console tab with a brief. Where roles exist, bypassing them is ignoring what
-/// the project's author said; where none exist, dispatch has nobody to hand work to. So the choice
-/// is a fact about the project, decided here, and the tool on the wrong side of it refuses with a
-/// sentence naming the other one — the user's own rule, stated when the feature was asked for.
+/// A user-requested tab must use a configured role when one is available.
+/// A failed dispatch never implies permission to open an ad hoc tab.
 ///
 /// Decided **per call**, from [`AgentSink::agents`], and not once per connection like the tool
 /// list: a role written mid-conversation (`cide_agent_create`) takes effect immediately, and the
@@ -1464,45 +1464,74 @@ pub trait AgentSink: Send + Sync {
 /// `descriptors_for`, which keeps this order and drops what the connection may not call: one
 /// definition of each tool, and the scope decided in exactly one place.
 pub fn descriptors() -> Vec<Value> {
-    tool::EVERY
-        .iter()
-        .map(|name| {
-            json!({
-                "name": name,
-                "description": description(name),
-                "inputSchema": input_schema(name),
-            })
-        })
-        .collect()
+    descriptors_with_requests(true)
 }
 
-/// Hide the legacy question road as well as the separate request tools. Otherwise the
-/// main harness is still instructed to open the same dialog through a task update.
+/// Full role catalog, with legacy task-question arguments scoped to the caller.
 pub fn descriptors_with_requests(requests: bool) -> Vec<Value> {
-    let mut descriptors = descriptors();
-    if !requests {
-        let update = descriptors
-            .iter_mut()
-            .find(|d| d["name"] == tool::TASK_UPDATE)
-            .expect("task update is in the catalog");
-        let properties = update["inputSchema"]["properties"]
-            .as_object_mut()
-            .expect("task update has properties");
-        for field in ["question", "questionWait", "questionTitle"] {
-            properties.remove(field);
-        }
-        update["description"] = Value::String(
-            "Change a task's title, body, status or assigned role, or add files to it. Only the \
-             fields you send are changed. Record why in a comment. When subagents are enabled, \
-             assignment by the user or product owner starts that role on the task. `change` \
-             links an OpenSpec change (null unlinks); `touches` and `acceptance` set those \
-             fields (null clears). `attachments` adds files without removing existing ones. \
-             Only the user moves inbox tasks or accepts work marked `acceptance: user`. \
-             Returns the task's summary and new comments; use cide_task_get for the whole task."
-                .into(),
-        );
-    }
-    descriptors
+    descriptors_with_access(requests, true)
+}
+
+/// Scope embedded arguments and instructions together with the tools they rely on.
+/// The RPC layer further restricts the catalog to the calling pane's vocabulary.
+pub fn descriptors_with_access(requests: bool, roles: bool) -> Vec<Value> {
+    tool::EVERY
+        .iter()
+        .copied()
+        .filter(|name| roles || !tool::requires_roles(name))
+        .map(|name| {
+            let mut schema = input_schema(name);
+            let mut text = description(name).to_owned();
+            if !roles && tool::has_assignee(name) {
+                schema["properties"]
+                    .as_object_mut()
+                    .expect("task tool has properties")
+                    .remove("assignee");
+            }
+            if name == tool::TASK_UPDATE {
+                if requests {
+                    text.push_str(
+                        " Setting `question` waits for the user in this conversation. Prefer \
+                         cide_user_request. An open question takes priority over approval. \
+                         Ask with text or {text, selection: single|multiple, options: [{id, title, \
+                         description?, image?}]}. Images are file paths or attachment ids. The user \
+                         can always add custom text. Use null to clear a question.",
+                    );
+                } else {
+                    let properties = schema["properties"]
+                        .as_object_mut()
+                        .expect("task update has properties");
+                    for field in ["question", "questionWait", "questionTitle"] {
+                        properties.remove(field);
+                    }
+                }
+            }
+            if roles {
+                text.push_str(match name {
+                    tool::TASK_LIST => " Use `assignee` to filter by role.",
+                    tool::TASK_UPDATE => {
+                        " An assignment by the user or product owner can start \
+                        the assigned role."
+                    }
+                    tool::SESSION_OPEN => {
+                        " A usable configured cide role takes priority for both delegation and \
+                         requested tabs. In that case use cide_agent_dispatch."
+                    }
+                    tool::LLM_PROVIDER => " cide_agents_list reports available providers.",
+                    tool::LLM_POOL => {
+                        " Check cide_agents_list before deleting a pool. Roles using \
+                        a deleted pool cannot run until their overrides change."
+                    }
+                    tool::PROJECT_SETTINGS => {
+                        " For role settings use cide_agents_config and \
+                        cide_agent_override."
+                    }
+                    _ => "",
+                });
+            }
+            json!({ "name": name, "description": text, "inputSchema": schema })
+        })
+        .collect()
 }
 
 /// Checked before dispatch: even a guessed legacy argument must cause no task edits or
@@ -1554,8 +1583,8 @@ pub fn description(name: &str) -> &'static str {
              changes them. A guarded file's new content is proposed with cide_milestone_proposals."
         }
         tool::TASK_LIST => {
-            "List this project's tasks, newest last. Optionally filter by status, by the role a \
-             task is assigned to, or by `query` — words matched against the id, title and body. \
+            "List this project's tasks, newest last. Optionally filter by status or by `query` \
+             — words matched against the id, title and body. \
              Tasks in the `inbox` (noticed, not yet planned) are left out unless `status` names \
              it; the answer says how many there are. Returns a summary per task — call \
              cide_task_get for a task's body and comments."
@@ -1568,7 +1597,7 @@ pub fn description(name: &str) -> &'static str {
              a log — can be read from there."
         }
         tool::TASK_CREATE => {
-            "Add a task to this project's tracker. A task a dispatched run creates goes to the \
+            "Add a task to this project's tracker. A task a worker creates goes to the \
              `inbox`, where noticed work waits until it is planned; the orchestrator's goes to \
              `todo`, unless the project has milestones and the task is not `subtaskOf` the \
              active one (or that milestone is full) — the answer says where it went and why. A \
@@ -1580,28 +1609,16 @@ pub fn description(name: &str) -> &'static str {
              will change) so it can run beside others, and `acceptance: user` for taste work. An \
              inbox task is never part of a milestone. `links` records edges to \
              existing tasks at creation — name a `blockedBy` link here rather than adding it \
-             afterwards, so the task is never dispatchable before its blocker is known. \
+             afterwards, so its dependencies are known immediately. \
              `attachments` are files to put on the task's body as it is created, by path."
         }
         tool::TASK_UPDATE => {
-            // Third person deliberately, here and in TASK_ASSIGN: `tool::ALL` serves these to
-            // dispatched runs as well as to the product owner, and a run's own assign records
-            // intent only (the author gate in `crate::autodispatch`) — a first-person "this
-            // starts the agent" would be a lie to half this description's readers.
-            "Change a task's title, body, status or assigned role, or add files to it. Only the \
-             fields you send are changed. To record *why* something changed, add a comment as \
-             well — the tracker is read by the user and by the other agents. When subagents are \
-             enabled, an assignment made by the user or the product owner also starts that role \
-             on the task. `change` links the task to an OpenSpec change, or unlinks it when null. \
-             `attachments` puts files on the task's body by path — the same as cide_task_attach; \
-             files already attached stay. `touches`, `acceptance` and `question` set those fields \
-             (null clears); only the user moves a task out of the inbox or accepts a task marked \
-             `acceptance: user`. An open question takes priority over approval. Setting a question waits for the user \
-             in this conversation; prefer the separate cide_user_request tool. Ask with a text \
-             string or {text, selection: single|multiple, options: [{id, title, description?, \
-             image?}]}; images are file paths or existing image attachment ids. There is no \
-             option-count limit and the user can always add custom text. The answer is the task's summary line plus any comments \
-             others added since your last one, not the whole task; that is cide_task_get."
+            "Change a task's title, body or status, or add files to it. Only supplied fields \
+             change. Record why in a comment. `change` links an OpenSpec change (null unlinks). \
+             `touches` and `acceptance` set those fields (null clears). `attachments` adds files \
+             without removing existing ones. Only the user moves inbox tasks or accepts work \
+             marked `acceptance: user`. Returns a summary and new comments. Use cide_task_get \
+             for the whole task."
         }
         tool::TASK_COMMENT => {
             "Append an entry to a task's log: your report when you stop — the result, what \
@@ -1620,11 +1637,8 @@ pub fn description(name: &str) -> &'static str {
              also starts that role on the task; unassigning never stops a run."
         }
         tool::TASK_LINK => {
-            // Third person for TASK_UPDATE's stated reason: dispatched runs read this too.
             "Link this task to another task in the same tracker. `blockedBy` means this task \
-             must not be worked until `target` is done — cide skips a blocked task when \
-             assignment would start a role, and refuses an explicit dispatch of one until every \
-             blocker is done. `subtaskOf` records that this task is one piece of `target`. \
+             must wait until `target` is done. `subtaskOf` records that this task is one piece of `target`. \
              `related` is a plain cross-reference and changes nothing. Links appear on both \
              tasks in cide_task_list and cide_task_get."
         }
@@ -1740,10 +1754,8 @@ pub fn description(name: &str) -> &'static str {
              the key is already in the environment cide was launched from, which is the ordinary \
              case; when you do set one it is stored and never shown back to you by any tool. A \
              third kind, `external`, describes a provider somebody else's opencode plugin \
-             installs \u{2014} cide_agents_list reports one, and this tool does not write one, because \
-             there is nothing in it for cide to configure. This is **machine-wide settings, not \
-             this project's**: every project the user opens sees it. Providers take effect from \
-             the next dispatch \u{2014} a running child's environment cannot change."
+             installs. External providers are read-only. Changes apply machine-wide to newly \
+             launched sessions."
         }
         tool::LLM_POOL => {
             "Add, change or remove one model pool: the **ordered** list of models a run falls \
@@ -1752,18 +1764,14 @@ pub fn description(name: &str) -> &'static str {
              the order is the whole point, and `entries` is stored exactly as you send it. Each \
              entry is a provider id and a model id **as two fields**, never one `provider/model` \
              string, because a model id may itself contain slashes. `variant` on an entry is that \
-             candidate's own effort setting and beats the role's. `maxRunning` on an entry is how \
+             candidate's own effort setting. `maxRunning` on an entry is how \
              many runs may be on that model at once, counted across every project: a run starts \
              on the first entry with room, so four runs on an entry limited to 4 send the fifth \
              to the next one, and a pool whose every entry is full keeps the run queued. The \
-             pool can then hold at most the sum of its limits (unlimited if any entry has none), \
-             and cide_agents_list reports that figure. Sending `entries` replaces the \
-             pool's whole list (that is what ordering means); everything else about the pool is \
-             left alone. `remove: true` deletes the pool by name \u{2014} a role overridden onto a pool \
-             that no longer exists is **refused at dispatch**, not silently given a default, and \
-             cide_agents_list shows that refusal, so check who is pointed at it first. A pool \
-             only applies to a role whose effective harness is opencode. Machine-wide, like \
-             cide_llm_provider."
+             pool can then hold at most the sum of its limits (unlimited if any entry has none). \
+             Sending `entries` replaces the pool's entire ordered list. Other fields stay \
+             unchanged. `remove: true` deletes the pool by name. Like cide_llm_provider, this \
+             affects every project on this machine."
         }
         tool::AGENT_DISPATCH => {
             "Start one of this project's roles on some work. **The ordinary road is a task**: \
@@ -1803,23 +1811,16 @@ pub fn description(name: &str) -> &'static str {
              type into; closing that tab does not stop the run."
         }
         tool::SESSION_OPEN => {
-            "Open a new tab in cide running a coding agent on **one piece of work, in a git \
-             worktree of its own** (or, with `worktree: false`, in the project root with no \
-             worktree or branch) \u{2014} the road for a project **with no subagent roles** (where \
-             this project has roles, this is refused: use cide_agent_dispatch). To implement \
-             several things in parallel, call it once per piece of work: each call makes its own \
-             worktree (`.cide/worktrees/task-<key>`, branch `cide/task-<key>`) and its own tab, \
-             behind the one the user is on, and returns at once without waiting for the work. The \
-             work is either a task on this project's board (`task`, e.g. `t-17` \u{2014} the session \
-             reads it with cide_task_get, is moved to doing, and sets it to review when done) or \
-             anything else: an issue you read from another system through its own tools, or \
-             something the user asked for in words \u{2014} give `title`, a one-line `brief`, and \
-             `ref` when it has an id or URL (it names the worktree). `harness` picks the CLI the \
-             tab runs (claude, codex or opencode; default: the user's console setting) and \
-             `model` its model. The tab is a real, writable session the user can watch and type \
-             into. Asking again for a task that already has a live session answers with that \
-             one rather than opening a second. Nothing is merged for you: when a session \
-             reports done, review its branch and merge it with git yourself."
+            "Use only when the user explicitly asks to run work in a separate cide tab. \
+             Requests to delegate, use subagents or work in parallel do not authorize a tab. \
+             For ordinary delegation, use the harness's built-in subagents when available \
+             and permitted, or work in this conversation. Open only the tabs requested. \
+             The new tab is interactive and opens in the background. Give `title` and a one-line \
+             `brief` (optionally `ref`), a board `task` id, or an `openspec_change` name. \
+             `harness` and `model` select the CLI and model. The session normally uses its own \
+             git worktree and branch. Use `worktree: false` for the project root. OpenSpec \
+             follows its project settings. A live session for the same task or change is reused. \
+             Review committed changes before merging them with git."
         }
         tool::AGENT_RUNS => {
             "What this project's subagents are doing: one row per run, with the task it is on, \
@@ -2064,7 +2065,7 @@ pub fn input_schema(name: &str) -> Value {
                     "description":
                         "Edges to existing tasks, recorded with the creation. Name a blockedBy \
                          link here rather than in a follow-up cide_task_link, so the task is \
-                         never dispatchable before its blocker is known.",
+                         blocked from the start.",
                 },
                 "touches": {
                     "type": ["array", "null"],
@@ -2087,7 +2088,7 @@ pub fn input_schema(name: &str) -> Value {
                     "type": "boolean",
                     "description":
                         "File it in the inbox — noticed, not yet planned — whatever else would \
-                         place it. A task a dispatched run creates goes there anyway.",
+                         place it. A task a worker creates goes there anyway.",
                 },
                 "attachments": {
                     "type": "array",
@@ -2635,10 +2636,8 @@ pub fn input_schema(name: &str) -> Value {
                             "variant": {
                                 "type": "string",
                                 "description":
-                                    "This candidate's own effort setting, which beats the role's \
-                                     `effort`. Effort vocabularies are per model, so a role-level \
-                                     one carried onto a failover candidate can be refused \
-                                     outright by the CLI.",
+                                    "An effort setting specific to this candidate. This takes \
+                                     precedence over the default effort when using this model.",
                             },
                             "maxRunning": {
                                 "type": ["integer", "null"],
@@ -2658,9 +2657,7 @@ pub fn input_schema(name: &str) -> Value {
                 "remove": {
                     "type": "boolean",
                     "description":
-                        "Delete this pool instead of changing it. Check cide_agents_list first \
-                         for a role overridden onto it: that role's dispatch is refused until \
-                         the override is changed.",
+                        "Delete this pool instead of changing it.",
                 },
             },
             "required": ["name"],
@@ -3455,7 +3452,7 @@ fn user_gesture_refusal(
     if rewrites && let Some(role) = sink.live_run_on(id) {
         return Some(format!(
             "A run is working on it right now ({role}) from the body it was started on, and would \
-             never read a new one. Comment the correction, or stop the run and dispatch again."
+             never read a new one. Comment the correction on the task."
         ));
     }
     None
@@ -3683,7 +3680,7 @@ fn task_update(arguments: &Value, sink: &dyn TaskSink) -> ToolResult {
                     "{}: {id} was not set to done, and nothing else in this call was applied \
                      either. `cide/{branch}` has {ahead} commit(s) this project's branch does not \
                      — the work was never integrated, and a task whose work is not in is not \
-                     done. Merge it with {} (agent `{}`, task {id}) and then set done. **If that \
+                     done. Merge the branch before setting done. **If that \
                      merge does not happen for any reason** — conflicts, a failing verify \
                      command, an error, or the call itself being denied by a permission check — \
                      leave the task in review and comment exactly what stopped it: review is \
@@ -3692,8 +3689,6 @@ fn task_update(arguments: &Value, sink: &dyn TaskSink) -> ToolResult {
                      comment and leave it in review; closing a task over unmerged work is the \
                      user's call, made from the board.",
                     tool::TASK_UPDATE,
-                    tool::AGENT_INTEGRATE,
-                    agent.0,
                 ));
             }
             // Not a repository, an unborn HEAD, a branch that will not resolve: nothing this
@@ -5751,9 +5746,8 @@ fn llm_provider(arguments: &Value, sink: &dyn AgentSink) -> ToolResult {
         return ToolResult::error(format!(
             "{}: an `{EXTERNAL_PROVIDER}` provider is one somebody else's opencode plugin \
              installs — cide describes it and deliberately writes nothing for it, so there is \
-             nothing here to configure. {} reports one that already exists. Nothing was written.",
-            tool::LLM_PROVIDER,
-            tool::AGENTS_LIST
+             nothing here to configure. Nothing was written.",
+            tool::LLM_PROVIDER
         ));
     }
     let existing = at.map(|at| llm.providers[at].clone());
@@ -6060,7 +6054,11 @@ fn llm_pool(arguments: &Value, sink: &dyn AgentSink) -> ToolResult {
                     1 => "it",
                     _ => "them",
                 },
-                tool::AGENT_OVERRIDE,
+                if sink.config().is_ok_and(|config| config.enabled) {
+                    tool::AGENT_OVERRIDE
+                } else {
+                    "Settings"
+                },
                 pointed.join(", ")
             ));
         }
@@ -6411,18 +6409,7 @@ fn agent_dispatch(arguments: &Value, sink: &dyn AgentSink) -> ToolResult {
                 tool::AGENT_RUNS
             )),
         },
-        // The user's rule (M104): a project with nobody to dispatch to opens sessions instead.
-        // Appended rather than substituted, so the sink's own sentence — which says *why* this
-        // role or this project cannot be dispatched — is never lost.
-        Err(why) => ToolResult::error(match mode_of(&sink.agents()) {
-            Mode::Sessions if sink.agent_sessions_enabled() => format!(
-                "{}: {why}\nThis project has no role that can be dispatched right now, so open a \
-                 session per piece of work with {} instead.",
-                tool::AGENT_DISPATCH,
-                tool::SESSION_OPEN
-            ),
-            _ => format!("{}: {why}", tool::AGENT_DISPATCH),
-        }),
+        Err(why) => ToolResult::error(format!("{}: {why}", tool::AGENT_DISPATCH)),
     }
 }
 
@@ -6544,7 +6531,7 @@ fn session_open(arguments: &Value, sink: &dyn AgentSink) -> ToolResult {
         (Some(_), Some(_)) => {
             return ToolResult::error(format!(
                 "{}: give either `task` or `title` + `brief`, not both — a session works on one \
-                 thing. Call this once per piece of work.",
+                 thing.",
                 tool::SESSION_OPEN
             ));
         }
@@ -12285,6 +12272,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tab_descriptions_require_a_user_request_even_without_prompt_injection() {
+        for roles in [false, true] {
+            let entries = descriptors_with_access(false, roles);
+            let session = entries
+                .iter()
+                .find(|entry| entry["name"] == tool::SESSION_OPEN)
+                .unwrap();
+            let text = session["description"].as_str().unwrap();
+            assert!(
+                text.starts_with("Use only when the user explicitly asks"),
+                "{text}"
+            );
+            assert!(text.contains("separate cide tab"), "{text}");
+            assert!(text.contains("parallel do not authorize a tab"), "{text}");
+            assert!(text.contains("built-in subagents"), "{text}");
+            assert_eq!(text.contains(tool::AGENT_DISPATCH), roles, "{text}");
+            assert!(!text.contains("once per piece of work"), "{text}");
+        }
+    }
+
     /// The user's rule (M104): roles exist → dispatch, and only dispatch.
     #[test]
     fn a_project_with_a_dispatchable_role_refuses_a_session_and_names_the_role() {
@@ -12299,9 +12307,8 @@ mod tests {
         assert!(sink.sessions.lock().is_empty());
     }
 
-    /// And the other half: nobody to dispatch to → sessions, and dispatch says so.
     #[test]
-    fn a_project_with_no_dispatchable_role_opens_sessions_and_dispatch_points_at_them() {
+    fn dispatch_failure_never_suggests_a_tab_but_a_requested_session_still_works() {
         let broken = FakeAgents::broken("subagents are off for this project");
         assert_eq!(mode_of(&broken.agents()), Mode::Sessions);
         let answer = ask(
@@ -12311,12 +12318,12 @@ mod tests {
         );
         assert!(answer.is_error);
         let text = text_of(&answer);
-        // The sink's own reason survives, and the other road is named after it.
+        // The caller gets the actual failure without a suggestion to open another tab.
         assert!(
             text.contains("subagents are off for this project"),
             "{text}"
         );
-        assert!(text.contains(tool::SESSION_OPEN), "{text}");
+        assert!(!text.contains(tool::SESSION_OPEN), "{text}");
 
         let unavailable = FakeAgents {
             defs: vec![def("qa", "QA", "Checks.", Some("no claude"))],
@@ -12486,6 +12493,7 @@ mod tests {
                 "{arguments}: {}",
                 text_of(&answer)
             );
+            assert!(!text_of(&answer).contains("once per piece of work"));
         }
         assert_eq!(sink.sessions.lock().len(), 1);
     }

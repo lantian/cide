@@ -1519,6 +1519,10 @@ export function App() {
     (path: string) => runCommand('git.log', { path }),
     [runCommand],
   )
+  const onOpenGitWorkingFile = useCallback(
+    (path: string) => runCommand('git.openWorkingFile', { path }),
+    [runCommand],
+  )
   const onSelectOpened = useCallback(() => runCommand('file.reveal', null), [runCommand])
   const onExpandAll = useCallback(() => runCommand('file.expandAll', null), [runCommand])
   const onCollapseAll = useCallback(() => runCommand('file.collapseAll', null), [runCommand])
@@ -2028,6 +2032,7 @@ export function App() {
               <PanelBoundary name="Git" onClose={() => setSidebar((st) => selectView(st, 'git'))}>
                 <GitPanel
                   project={activeProjectId}
+                  onOpenWorkingFile={onOpenGitWorkingFile}
                   // The same routing again, from the changes tree's file rows. The panel joins its
                   // repo-relative path to the repository's root before calling this, because every
                   // other surface hands over an absolute one and `git.history.file` expects it.

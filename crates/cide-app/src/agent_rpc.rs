@@ -125,8 +125,9 @@
 //! therefore differ from the list the model is holding — the project's `primary_session` moves
 //! whenever the console pane binds a new conversation (`workspace::bind_session` rewrites it on
 //! every restart), so a long-lived orchestrator could silently lose its tools mid-turn and be
-//! told "no such tool" for something it can still see. Resolving once at connect makes the
-//! advertised list true for as long as the connection lives.
+//! told "no such tool" for something it can still see. The connection's identity stays fixed.
+//! Role access is checked against the project switch on discovery and use so a cached tool
+//! cannot assign work or change roles after the user switches subagents off.
 //!
 //! # Two things this must never do
 //!
@@ -399,7 +400,10 @@ pub(crate) trait ToolAccess: Send + Sync {
     fn agent_sessions_enabled(&self) -> bool {
         true
     }
-    fn allows(&self, name: &str) -> bool {
+    fn roles_enabled(&self) -> bool {
+        false
+    }
+    fn in_scope(&self, name: &str) -> bool {
         self.names().contains(&name)
             && (name != tools::tool::SESSION_OPEN || self.agent_sessions_enabled())
     }
@@ -427,6 +431,9 @@ impl ToolAccess for DecisionTools {
     }
     fn agent_sessions_enabled(&self) -> bool {
         self.base.agent_sessions_enabled()
+    }
+    fn roles_enabled(&self) -> bool {
+        self.base.roles_enabled()
     }
     fn call(&self, name: &str, arguments: &Value) -> ToolResult {
         self.call_cancellable(
@@ -476,6 +483,9 @@ fn peer_tool_names(base: &[&'static str], reviewer: bool) -> Vec<&'static str> {
 impl ToolAccess for PeerTools {
     fn agent_sessions_enabled(&self) -> bool {
         self.base.agent_sessions_enabled()
+    }
+    fn roles_enabled(&self) -> bool {
+        self.base.roles_enabled()
     }
     fn names(&self) -> &[&'static str] {
         &self.names
@@ -553,6 +563,9 @@ impl ToolAccess for IdeTools {
     }
     fn agent_sessions_enabled(&self) -> bool {
         self.base.agent_sessions_enabled()
+    }
+    fn roles_enabled(&self) -> bool {
+        self.base.roles_enabled()
     }
     fn call(&self, name: &str, arguments: &Value) -> ToolResult {
         self.call_cancellable(
@@ -724,6 +737,12 @@ struct ProjectTools {
 }
 
 impl ToolAccess for ProjectTools {
+    fn roles_enabled(&self) -> bool {
+        self.app
+            .try_state::<WorkspaceState>()
+            .and_then(|state| crate::tasks_state::project_root(&state, self.project).ok())
+            .is_some_and(|root| cide_agents::config::load(&root).agents.enabled)
+    }
     fn agent_sessions_enabled(&self) -> bool {
         self.session
             .is_some_and(|session| agent_sessions_enabled(&self.app, session))
@@ -750,12 +769,12 @@ impl ToolAccess for ProjectTools {
         if let Some(refusal) = tools::question_arguments_refusal(
             name,
             arguments,
-            self.allows(tools::tool::USER_REQUEST),
+            self.in_scope(tools::tool::USER_REQUEST),
         ) {
             return refusal;
         }
         if tools::tool::REQUESTS.contains(&name) {
-            if !self.allows(name) {
+            if !self.in_scope(name) {
                 return ToolResult::error("User requests are not available on this connection");
             }
             return self.user_request(name, arguments, cancelled, context);
@@ -890,7 +909,7 @@ impl ProjectTools {
         cancelled: &AtomicBool,
         context: &CallContext,
     ) -> ToolResult {
-        if !self.allows(name) {
+        if !self.in_scope(name) {
             return ToolResult::error("User requests are not available on this connection");
         }
         if args.get("wait").is_some_and(|wait| !wait.is_boolean()) {
@@ -3007,7 +3026,10 @@ fn respond(inbound: &Inbound, access: &dyn ToolAccess) -> Option<Value> {
 fn descriptors_for(access: &dyn ToolAccess) -> Vec<Value> {
     // The review vocabulary is a family of its own (M85) and joins the list here, where the
     // per-connection filter already is — one place deciding what a connection sees.
-    tools::descriptors_with_requests(access.allows(tools::tool::USER_REQUEST))
+    tools::descriptors_with_access(
+        access.in_scope(tools::tool::USER_REQUEST),
+        access.roles_enabled(),
+    )
         .into_iter()
         .chain(cide_agents::review::descriptors())
         .chain(cide_ide_mcp::tools::descriptors())
@@ -3026,7 +3048,7 @@ fn descriptors_for(access: &dyn ToolAccess) -> Vec<Value> {
         .filter(|entry| {
             entry["name"]
                 .as_str()
-                .is_some_and(|name| access.allows(name))
+                .is_some_and(|name| access.in_scope(name))
         })
         .collect()
 }
@@ -3056,17 +3078,29 @@ fn call_tool_cancellable(
     // `tools/list`, which is a mistake about the server rather than about the work. It is also
     // the enforcement half of the scoping — an unscoped connection that guesses a tool name gets
     // nothing, whatever it guesses.
-    if !access.allows(name) {
+    if !access.in_scope(name) || (tools::tool::requires_roles(name) && !access.roles_enabled()) {
         return err(id, METHOD_NOT_FOUND, &format!("no such tool: {name}"));
     }
     let arguments = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    // Schema omission alone does not reject cached inputs. Refuse the entire call,
+    // including explicit null, before the task handler can copy files or apply edits.
+    if tools::tool::has_assignee(name)
+        && arguments.get("assignee").is_some()
+        && !access.roles_enabled()
+    {
+        return err(
+            id,
+            INVALID_PARAMS,
+            "assignee is unavailable for this project",
+        );
+    }
     if let Some(refusal) = tools::question_arguments_refusal(
         name,
         &arguments,
-        access.allows(tools::tool::USER_REQUEST),
+        access.in_scope(tools::tool::USER_REQUEST),
     ) {
         return ok(id, refusal.to_json());
     }
@@ -3087,8 +3121,8 @@ fn initialize_result(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         // `tools` must be present or the client never sends `tools/list` at all. `listChanged` is
-        // false and the scope is fixed for the connection's life, which is what makes that claim
-        // true — see the module header.
+        // false because the server sends no change notifications. A client with a cached
+        // catalog is still subject to the live role check in call_tool_cancellable.
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "cide", "version": env!("CARGO_PKG_VERSION") },
     })
@@ -3502,6 +3536,11 @@ pub(crate) fn flush_due_batch(app: &AppHandle, project: ProjectId) {
         return;
     };
     let config = cide_agents::config::load(&root).agents;
+    // A batch can outlive the project switch. Keep it pending while its reviewer
+    // would have no role tools to review or integrate with.
+    if !config.enabled {
+        return;
+    }
     // The previous batch's reviewer, still mid-turn, holds the next one back.
     let busy = {
         let sessions = app.try_state::<SessionRegistry>();
@@ -4663,7 +4702,9 @@ fn deliver_nudge(app: &AppHandle, project: ProjectId, route: &NudgeRoute, turns:
     // dispatch would announce a run the way somebody had already stopped asking for.
     let config = cide_agents::config::load(&root).agents;
 
-    if !config.nudge_orchestrator {
+    // A final turn from a previously started role must not tell a newly disabled
+    // console to use hidden tools or start a reviewer that cannot use them.
+    if !config.enabled || !config.nudge_orchestrator {
         tracing::debug!(%project, "the orchestrator nudge is off for this project");
         return;
     }
@@ -6084,6 +6125,9 @@ mod tests {
     }
 
     impl ToolAccess for FakeAccess {
+        fn roles_enabled(&self) -> bool {
+            true
+        }
         fn names(&self) -> &[&'static str] {
             &self.names
         }
@@ -6293,49 +6337,110 @@ mod tests {
     }
 
     #[test]
-    fn agent_sessions_opt_out_hides_the_tool_and_rejects_guessed_calls() {
+    fn role_access_is_live_and_independent_of_tabs_tracker_and_caller() {
+        use tools::{CallerKind, tool};
+
         struct Access {
             base: FakeAccess,
-            enabled: bool,
+            tabs: bool,
+            roles: bool,
         }
         impl ToolAccess for Access {
             fn names(&self) -> &[&'static str] {
                 self.base.names()
             }
             fn agent_sessions_enabled(&self) -> bool {
-                self.enabled
+                self.tabs
+            }
+            fn roles_enabled(&self) -> bool {
+                self.roles
             }
             fn call(&self, name: &str, arguments: &Value) -> ToolResult {
                 self.base.call(name, arguments)
             }
         }
-        for tracker in [false, true] {
-            for enabled in [false, true] {
-                let access = Access {
-                    base: FakeAccess {
-                        names: if tracker {
-                            tools::tool::EVERY
-                        } else {
-                            tools::tool::ORCHESTRATION_NO_TRACKER
+        for caller in [
+            CallerKind::Console,
+            CallerKind::CideTab,
+            CallerKind::Run,
+            CallerKind::Worker,
+        ] {
+            for tracker in [false, true] {
+                for tabs in [false, true] {
+                    let mut access = Access {
+                        base: FakeAccess {
+                            names: caller.tool_names(tracker).to_vec(),
+                            calls: Mutex::new(Vec::new()),
+                        },
+                        tabs,
+                        roles: true,
+                    };
+                    let console = matches!(caller, CallerKind::Console | CallerKind::CideTab);
+                    // The client may have cached this entire catalog before the switch changed.
+                    let cached = descriptors_for(&access);
+                    access.roles = false;
+                    let listed = descriptors_for(&access);
+                    let text = serde_json::to_string(&listed).unwrap();
+                    for hidden in [
+                        "cide_agent_",
+                        "cide_agents_",
+                        "cide_task_assign",
+                        "assignee",
+                        "agentSessionsEnabled",
+                    ] {
+                        assert!(!text.contains(hidden), "{hidden} in {text}");
+                    }
+                    let has = |name| listed.iter().any(|entry| entry["name"] == name);
+                    assert_eq!(has(tool::TASK_LIST), tracker);
+                    assert_eq!(has(tool::MILESTONES), tracker && console);
+                    assert_eq!(has(tool::USER_REQUEST), caller != CallerKind::Console);
+                    for name in [tool::LLM_PROVIDER, tool::LLM_POOL, tool::SETTINGS] {
+                        assert_eq!(has(name), console);
+                    }
+                    assert_eq!(has(tool::SESSION_OPEN), console && tabs);
+                    let call = |name: &str, args: Value| {
+                        call_tool(
+                            &json!(1),
+                            &json!({"name": name, "arguments": args}),
+                            &access,
+                        )
+                    };
+                    for name in tool::EVERY
+                        .iter()
+                        .copied()
+                        .filter(|name| tool::requires_roles(name))
+                    {
+                        assert!(!has(name));
+                        assert_eq!(call(name, json!({}))["error"]["code"], METHOD_NOT_FOUND);
+                        let was_listed = cached.iter().any(|entry| entry["name"] == name);
+                        assert_eq!(
+                            was_listed,
+                            if name == tool::TASK_ASSIGN {
+                                tracker
+                            } else {
+                                console
+                            }
+                        );
+                    }
+                    if tracker {
+                        for name in [tool::TASK_LIST, tool::TASK_CREATE, tool::TASK_UPDATE] {
+                            let old = cached.iter().find(|entry| entry["name"] == name).unwrap();
+                            assert!(old["inputSchema"]["properties"].get("assignee").is_some());
+                            for assignee in [json!("developer"), Value::Null] {
+                                let result = call(
+                                    name,
+                                    json!({"assignee":assignee, "title":"must not change"}),
+                                );
+                                assert_eq!(result["error"]["code"], INVALID_PARAMS);
+                            }
                         }
-                        .to_vec(),
-                        calls: Mutex::new(Vec::new()),
-                    },
-                    enabled,
-                };
-                let listed =
-                    ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, &access).unwrap();
-                let text = listed.to_string();
-                assert_eq!(text.contains(tools::tool::SESSION_OPEN), enabled);
-                assert!(!text.contains("agentSessionsEnabled"));
-                assert!(text.contains(tools::tool::AGENT_DISPATCH));
-                let result = ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cide_session_open","arguments":{"title":"Work","brief":"Do it"}}}"#, &access).unwrap();
-                if enabled {
-                    assert!(result.get("result").is_some());
-                    assert_eq!(access.base.calls.lock().len(), 1);
-                } else {
-                    assert_eq!(result["error"]["code"], METHOD_NOT_FOUND);
+                    }
                     assert!(access.base.calls.lock().is_empty());
+                    let result = call(tool::SESSION_OPEN, json!({"title":"Work","brief":"Do it"}));
+                    assert_eq!(result.get("result").is_some(), console && tabs);
+                    assert_eq!(access.base.calls.lock().len(), usize::from(console && tabs));
+                    access.roles = true;
+                    assert_eq!(descriptors_for(&access), cached);
                 }
             }
         }

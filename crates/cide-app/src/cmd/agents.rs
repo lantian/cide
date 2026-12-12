@@ -2242,7 +2242,11 @@ pub(crate) fn project_roster(app: &AppHandle, project: ProjectId) -> Option<Agen
 /// wire could not carry the worktree clamp's explanatory sentence; the clamp is gone with its
 /// premise, and the panel's figure stopped being a lie the same day a user asked why their
 /// `parall = 2` role queued its second task.)
-fn wire_def(agent: &LoadedAgent, project: &ProjectAgents, bridge: Option<&Path>) -> AgentDef {
+pub(super) fn wire_def(
+    agent: &LoadedAgent,
+    project: &ProjectAgents,
+    bridge: Option<&Path>,
+) -> AgentDef {
     let mut def = agent.def.clone();
     def.unavailable = cide_agents::dispatch_refusal(agent, &project.config.agents, bridge);
     def

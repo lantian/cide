@@ -99,6 +99,7 @@ pub const CONTEXT_FLAGS: &[&str] = &[
     "multipleTabs",
     "closableTab",
     "editorOpen",
+    "gitChangeFileFocused",
     // "the tab this window is showing is *about* a file" — a file tab, or a diff tab, which
     // names the file it is diffing. Distinct from `editorFocused`, which is about the focused
     // *pane*: a file tab split with a shell pane is still a file tab, and `file.reveal` works
@@ -1157,6 +1158,8 @@ fn build() -> Vec<Command> {
             .keywords(&["discussion", "draft", "thread", "review"]),
         Command::new("git.push", "Push to remote…", GIT).when("projectOpen"),
         Command::new("git.refresh", "Refresh git status", GIT).when("projectOpen"),
+        Command::new("git.openWorkingFile", "Open working file", GIT)
+            .when("shellWindow && projectOpen && gitChangeFileFocused && !overlayOpen"),
         // Branches. The two that need a name or a choice open the branch popup
         // (`ui/src/chrome/BranchSelector.tsx`) rather than acting blind; the two network ones
         // take no input at all and run.

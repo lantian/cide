@@ -60,6 +60,7 @@ import {
   activeProjectOf,
   claudeTargetOf,
   focusTarget,
+  focusedGitWorkingFile,
   focusedTabPath,
   isClosableTab,
   windowProjectsOf,
@@ -89,6 +90,7 @@ export const HOST_FLAGS = [
 /** Flags derived from the workspace and the focused editor surface. */
 export const DERIVED_FLAGS = [
   'diffCodeFocused',
+  'gitChangeFileFocused',
   'gitlabReviewActive',
   'paneFocused',
   'claudePaneFocused',
@@ -138,6 +140,7 @@ export function deriveContext(boot: Bootstrap | null): KeyContext {
 
   return {
     diffCodeFocused: focusedDiffTarget() !== null,
+    gitChangeFileFocused: focusedGitWorkingFile() !== null,
     gitlabReviewActive: kind === 'diff' && focused?.tab.kind.kind === 'diff' && focused.tab.kind.spec.origin.kind === 'gitLab',
     paneFocused: focused !== null,
     claudePaneFocused: !embeddedEditor && kind === 'claude',

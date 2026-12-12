@@ -76,8 +76,8 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
             "Read or change any of cide's own settings — theme, fonts, editor, terminal, Claude/codex \
              CLI, proxy, inspections, git, remote, updates: everything on the Settings screen except \
              models (cide_llm_provider / cide_llm_pool), keybindings (cide_keymap), extension \
-             settings (cide_extension_settings) and per-project settings (cide_project_settings, \
-             cide_agents_config). A setting is a dotted camelCase `path` such as `editor.wordWrap`, \
+             settings (cide_extension_settings) and per-project settings (cide_project_settings). \
+             A setting is a dotted camelCase `path` such as `editor.wordWrap`, \
              `terminal.fontSize` or `theme`. `action: describe` lists paths with their type, allowed \
              values and meaning — call it first when you do not know the path; `get` shows current \
              values beside their defaults; `set` takes `path` and `value` (JSON of the setting's \
@@ -110,7 +110,7 @@ pub(crate) fn description(name: &str) -> Option<&'static str> {
              panel, never here). `action: get` shows the section; `set` with `field` and `value` \
              changes one field. `section: \"harness\"` reads local project overrides: consoleHarness, \
              claude, codex or opencode launch configuration, and decision experiment settings; set overrides one field, reset removes \
-             that field to inherit global settings. `section: \"indexing\"` reads local indexExcludedFolders overrides; paths and globs replace global rules, [] excludes none, reset inherits. How roles run is cide_agents_config and cide_agent_override."
+             that field to inherit global settings. `section: \"indexing\"` reads local indexExcludedFolders overrides; paths and globs replace global rules, [] excludes none, reset inherits."
         }
         tool::COMMAND_RUN => {
             "Run one of cide's commands in the window showing this project, exactly as if the user \

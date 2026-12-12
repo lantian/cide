@@ -34,6 +34,7 @@ try {
     `export { ChangesTree } from ${JSON.stringify(resolve('src/sidebar/GitPanel/ChangesTree.tsx'))}`,
     `export * from ${JSON.stringify(resolve('src/sidebar/GitPanel/model.ts'))}`,
     `export * from ${JSON.stringify(resolve('src/sidebar/GitPanel/rowSelection.ts'))}`,
+    `export { focusedGitWorkingFile } from ${JSON.stringify(resolve('src/keys/target.ts'))}`,
   ].join('\n'))
   execFileSync('node', [
     'node_modules/vite/bin/vite.js', 'build', '--ssr', entry,
@@ -41,7 +42,7 @@ try {
   ], { stdio: 'inherit' })
   const {
     ChangesTree, normalizeStatus, buildRows, defaultExpanded, toggleRow,
-    carriedIds, pressSelect, releaseSelect, keySelect, NO_ROWS,
+    carriedIds, pressSelect, releaseSelect, keySelect, NO_ROWS, focusedGitWorkingFile,
   } = await import(`file://${resolve(out, 'bundle/audit.js')}`)
   const { createRoot } = await import('react-dom/client')
 
@@ -140,8 +141,8 @@ try {
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'])
       await mouse(target, type, options)
   }
-  const key = async (target, key) => act(async () => target.dispatchEvent(
-    new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }),
+  const key = async (target, key, options = {}) => act(async () => target.dispatchEvent(
+    new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...options }),
   ))
   const drag = async (ending, source = rowsOf('file')[0], options = {}, during = noop) => {
     const movesBefore = calls.moves.length
@@ -167,6 +168,23 @@ try {
     assert.equal(calls.toggles.length, togglesBefore, 'drag release never folds a row')
     assert.equal(calls.releases.length, releasesBefore, 'drag release preserves the selection')
   }
+
+  await mount()
+  const firstFile = rowsOf('file')[0]
+  await act(async () => firstFile.focus())
+  assert.equal(focusedGitWorkingFile(), '/test/repo/src/a.ts')
+  await key(firstFile, 'Enter', { shiftKey: true })
+  assert.equal(calls.opens.length, 0, 'Shift+Enter left unhandled by the keymap cannot open a diff')
+  await key(firstFile, 'Enter')
+  assert.equal(calls.opens[0][1], 'open', 'Enter still opens the diff')
+  await act(async () => group().focus())
+  assert.equal(focusedGitWorkingFile(), null)
+  await act(async () => firstFile.focus())
+  const button = document.createElement('button')
+  firstFile.appendChild(button)
+  await act(async () => button.focus())
+  assert.equal(focusedGitWorkingFile(), null, 'controls nested inside a row retain their shortcuts')
+  button.remove()
 
   // Without the fix, the very first post-drag arrow click below is ignored. Use both
   // directions and nested SVG targets, with no intervening row-body click to clear the bug.

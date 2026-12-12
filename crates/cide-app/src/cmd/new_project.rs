@@ -252,7 +252,7 @@ pub async fn project_pick_location(
 ///   it created is `subtaskOf` a milestone, or it is fixed with `cide_task_link`.
 ///
 /// One line, through `agent_rpc::one_line`, because a newline typed into a PTY is an Enter.
-pub(crate) fn brief_line(brief: Option<&str>, has_openspec: bool) -> String {
+fn brief_line(brief: Option<&str>, has_openspec: bool, roles_enabled: bool) -> String {
     let spec = if has_openspec {
         " This project also uses OpenSpec: read openspec/ first, and keep the milestones and \
          tasks in step with its specs."
@@ -271,7 +271,24 @@ pub(crate) fn brief_line(brief: Option<&str>, has_openspec: bool) -> String {
              for my answers. Then set the project up in this order and do not skip a step."
         ),
     };
-    let steps = "(1) Survey: call mcp__cide__cide_agents_list and mcp__cide__cide_milestones \
+    // The Tasks wizard tries to enable roles, but still opens the project if that
+    // step fails. Preserve the user's brief without requesting unavailable tools.
+    let (survey, setup, finish) = if roles_enabled {
+        (
+            "mcp__cide__cide_agents_list and ",
+            "Create the few roles the work needs with mcp__cide__cide_agent_create, each \
+             with a system prompt that names the stack and how to check its work.",
+            "Do not assign or dispatch anything. Summarise the milestones, roles and tasks.",
+        )
+    } else {
+        (
+            "",
+            "Identify dependencies between the planned tasks.",
+            "Summarise the milestones and tasks without starting implementation.",
+        )
+    };
+    let steps = format!(
+        "(1) Survey: call {survey}mcp__cide__cide_milestones \
          (action get) to see what already exists. \
          (2) Milestones: plan 2 to 5 of them, in order, each a result a program can check. \
          Write the gate scripts first (for example under tests/gates/), so every gate command \
@@ -280,23 +297,20 @@ pub(crate) fn brief_line(brief: Option<&str>, has_openspec: bool) -> String {
          guardPaths and setting verify to the command every branch must pass before it is \
          merged. define puts one task on the board per milestone; note each milestone's task \
          id (action get shows them again). \
-         (3) Roles: create the few roles the work needs with mcp__cide__cide_agent_create — \
-         for example an implementer and a reviewer — each with a system prompt that names this \
-         project's stack and how to check its own work. \
+         (3) {setup} \
          (4) Tasks: for EVERY milestone, not only the first, create the tasks that together make \
          its gate pass, with mcp__cide__cide_task_create. Link each one to its milestone's task \
-         at creation (links: [{link: subtaskOf, target: <that milestone's task id>}]), give it a \
+         at creation (links: [{{link: subtaskOf, target: <that milestone's task id>}}]), give it a \
          body that says what done looks like, and add blockedBy links where order matters. \
          Tasks under the active milestone land in todo; tasks under later milestones land in \
          the inbox until their milestone becomes active — that is expected, so create them \
          anyway. A task that is not subtaskOf a milestone's task is not part of the plan. \
-         (5) Commit: make the first git commit (the gate scripts and .cide/). Subagents work \
-         in git worktrees branched from it, and with no commit none of them can start. \
+         (5) Commit: make the first git commit (the gate scripts and .cide/). \
          (6) Check: list the board with mcp__cide__cide_task_list, once with status todo and \
          once with status inbox, and confirm that every task you created is subtaskOf a \
          milestone's task; link any that is not with mcp__cide__cide_task_link. \
-         Do not assign or dispatch anything. Finish by summarising the milestones, the roles \
-         and the tasks under each milestone, and ask me whether to start.";
+         {finish} Ask me whether to start."
+    );
     crate::agent_rpc::one_line(&format!("{opening} {steps}"))
 }
 
@@ -438,7 +452,11 @@ pub async fn project_new(
     if briefing {
         leave_seed(
             &root,
-            brief_line(request.brief.as_deref(), root.join("openspec").is_dir()),
+            brief_line(
+                request.brief.as_deref(),
+                root.join("openspec").is_dir(),
+                cide_agents::config::load(&root).agents.enabled,
+            ),
         );
     }
 
@@ -600,7 +618,7 @@ mod tests {
 
     #[test]
     fn the_brief_is_one_line_and_names_the_tools_it_asks_for() {
-        let line = brief_line(Some("a CLI\nthat\r\ntracks  habits"), true);
+        let line = brief_line(Some("a CLI\nthat\r\ntracks  habits"), true, true);
         assert!(!line.contains('\n') && !line.contains('\r'));
         assert!(line.contains("a CLI that tracks habits"));
         for tool in [
@@ -613,9 +631,19 @@ mod tests {
             assert!(line.contains(tool), "{tool} missing from {line}");
         }
         assert!(line.contains("openspec/"));
-        let asking = brief_line(Some("   "), false);
+        let asking = brief_line(Some("   "), false, true);
         assert!(asking.contains("ask me what I want to build"));
         assert!(!asking.contains("openspec/"));
+    }
+
+    #[test]
+    fn a_failed_role_setup_keeps_the_brief_and_skips_role_tools() {
+        let line = brief_line(Some("a site"), false, false);
+        assert!(line.contains("a site"));
+        assert!(line.contains("cide_task_create"));
+        assert!(line.contains("cide_milestones"));
+        assert!(!line.contains("cide_agent"));
+        assert!(!line.contains("dispatch"));
     }
 
     /// The three things the first real run of the brief left out (`~/work/temp/test3`): tasks
@@ -623,7 +651,7 @@ mod tests {
     /// links against the board. Pinned as phrases, so trimming the line cannot drop one quietly.
     #[test]
     fn the_brief_asks_for_every_milestones_tasks_a_first_commit_and_a_check() {
-        let line = brief_line(Some("a site"), false);
+        let line = brief_line(Some("a site"), false, true);
         for needle in [
             "for EVERY milestone, not only the first",
             "subtaskOf",

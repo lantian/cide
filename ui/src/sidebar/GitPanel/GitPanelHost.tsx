@@ -43,7 +43,7 @@ import { repoRoot } from './repoRoots'
 import { GitPanelView } from './GitPanel'
 import { useGitPanel } from './useGitPanel'
 import { useWorktrees, type Worktrees } from '@/chrome/useWorktrees'
-import { DEFAULT_CHANGELIST, ROW_HEIGHT, changelistIdOf, groupOf, type Row } from './model'
+import { DEFAULT_CHANGELIST, ROW_HEIGHT, changelistIdOf, groupOf, workingFileTarget, type Row } from './model'
 import { grab, plural, trackMenuLabel } from './dragDrop'
 
 export interface GitPanelProps {
@@ -57,6 +57,8 @@ export interface GitPanelProps {
    * `showDiff` in `useGitPanel`. Passing it takes the payload directly and opens no tab.
    */
   onOpenDiff?: ((diff: FileDiff, repo: RepoId) => void) | undefined
+  /** Open the working file and reveal it in the Files panel. Takes an absolute path. */
+  onOpenWorkingFile?: ((path: string) => void) | undefined
   /**
    * *Show File History* on a file row — the tool window's per-file tab. (M18)
    *
@@ -114,6 +116,7 @@ function GitPanelImpl(props: GitPanelProps) {
 function GitPanelScoped({
   project,
   onOpenDiff,
+  onOpenWorkingFile,
   onShowHistory,
   onUpdate,
   choice,
@@ -185,6 +188,7 @@ function GitPanelScoped({
        * a modification sit side by side in the same changelist.
        */
       const deletes = untracked || entry.index === 'added'
+      const workingFile = workingFileTarget(git.view, row.repo, entry)
       /** This repository's work tree, for the one item below that needs an absolute path. */
       const root = repoRoot(row.repo)
 
@@ -309,6 +313,16 @@ function GitPanelScoped({
               }),
         },
         { kind: 'separator' },
+        {
+          id: 'openFile',
+          label: 'Open File',
+          command: 'git.openWorkingFile',
+          ...(workingFile.path === null
+            ? { disabledReason: workingFile.disabledReason }
+            : onOpenWorkingFile === undefined
+              ? { disabledReason: NO_HOST }
+              : { run: () => onOpenWorkingFile(workingFile.path) }),
+        },
         { id: 'diff', label: 'Show Diff', run: () => git.openDiff(row) },
         {
           /*

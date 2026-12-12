@@ -86,6 +86,7 @@ import { paneRestarter } from '@/panes/paneRestart'
 import { focusPaneDom } from '@/panes/paneFocus'
 import { activateTabFocused } from '@/panes/activateTab'
 import { useGitCount } from '@/chrome/gitCountStore'
+import { useWorktreeStore } from '@/chrome/useWorktrees'
 import { toggleBlame } from '@/editor/blameStore'
 import { requestFocus } from '@/chrome/focusRequests'
 import { panelHostPresent, requestPanel, requestSettingsFrame } from '@/chrome/panelRequests'
@@ -133,6 +134,7 @@ import {
   consolePaneOf,
   focusTarget,
   focusedFilePath,
+  focusedGitWorkingFile,
   focusedTabPath,
   isClosableTab,
   windowProjectsOf,
@@ -1515,6 +1517,41 @@ export function createDispatcher(deps: DispatchDeps): (command: string, args: un
         withRepos(command, (project, repos) => {
           pullPass(project, repos, pulling, null, false)
         })
+        return
+      }
+
+      case 'git.openWorkingFile': {
+        const project = activeProjectOf(boot())
+        if (boot()?.role.kind !== 'shell' || !panelHostPresent() || project === null) {
+          return unmet(command, 'no project file tree in this window')
+        }
+        const path = pathArg(args) ?? focusedGitWorkingFile()
+        if (!path) return unmet(command, 'no working file selected in the Git changes tree')
+
+        const selectedWorktree = () => useWorktreeStore.getState().byProject[project.id]?.chosen ?? null
+        const worktree = selectedWorktree()
+        const inScope = () => activeProjectOf(boot())?.id === project.id && selectedWorktree() === worktree
+
+        void (async () => {
+          const [kind] = await fsApi.statPaths([path])
+          if (!inScope()) return
+          if (kind !== 'file') {
+            notify(`Could not open ${path}. The working file is no longer available.`, { kind: 'warn' })
+            return
+          }
+          await fileApi.open(project.id, path)
+          if (!inScope()) return
+
+          // Files may still be attached to a different project or checkout while Git is showing.
+          // Reveal before mounting Files, so its initial refresh follows the reveal's index update.
+          const tree = useFileTree.getState()
+          if (tree.project !== project.id || tree.worktree !== worktree) {
+            await tree.attach(project.id, worktree)
+          }
+          if (!inScope()) return
+          const shown = await useFileTree.getState().reveal(path)
+          if (inScope() && requestPanel('files') && shown) requestFocus('fileTree')
+        })().catch((error: unknown) => notifyFailure(error, { project: project.id }))
         return
       }
 

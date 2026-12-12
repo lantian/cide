@@ -246,6 +246,11 @@ try {
     // `htop` see a key press the user did not make.
     { key: 'f4', command: 'sidebar.toggle', when: 'shellWindow' },
     { key: 'f4', command: 'problems.jumpToSource', when: 'problemsFocused' },
+    {
+      key: 'shift+enter',
+      command: 'git.openWorkingFile',
+      when: 'shellWindow && projectOpen && gitChangeFileFocused && !overlayOpen && !contextMenuOpen',
+    },
     { key: 'ctrl+alt+h', command: 'pane.navigate.left', when: null },
     { key: 'ctrl+alt+l', command: 'pane.navigate.right', when: null },
     { key: 'ctrl+alt+k', command: 'pane.navigate.up', when: null },
@@ -539,6 +544,9 @@ try {
 
   const CONTEXTS = [
     {},
+    { shellWindow: true, projectOpen: true, gitChangeFileFocused: true },
+    { shellWindow: true, projectOpen: true, gitChangeFileFocused: true, contextMenuOpen: true },
+    { shellWindow: true, projectOpen: true, gitChangeFileFocused: true, overlayOpen: true },
     { terminalFocused: true },
     { editorFocused: true },
     { editorFocused: true, overlayOpen: true },

@@ -1068,13 +1068,16 @@ function AgentsEditor({
           />
           <ToggleRow
             label="Allow agents to open harness tabs"
-            hint="Let agents start ad hoc work in a new harness tab."
+            hint="Let agents open a separate harness tab when you explicitly ask for one."
             info={
               <>
                 <InfoPara>
-                  Off: newly launched harness sessions receive no tool or instructions for
-                  opening ad hoc harness tabs. Changes apply on the next harness launch;
-                  running sessions keep their current access.
+                  Agents are instructed to open a separate tab only when you explicitly ask.
+                  Asking for parallel work or subagents alone does not count as a tab request.
+                </InfoPara>
+                <InfoPara>
+                  Turning this off removes the tool and its instructions from new harness sessions.
+                  Running sessions keep their current access.
                 </InfoPara>
                 <InfoPara>
                   Configured role dispatch is controlled separately by this project’s subagents switch.

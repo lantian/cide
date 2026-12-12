@@ -7,9 +7,8 @@
  * round is about: the row was enabled, the key was swallowed, and nothing happened. So the
  * clause in `keys/context.ts` and the handler in `keys/dispatch.ts` both call these.
  *
- * Pure functions over a `Bootstrap` — no store, no hooks — so `App.tsx` is not in the path
- * and a fixture can drive them. Reading the mirror is what makes the dispatcher reachable
- * from the key gate, which runs outside React and cannot be handed props.
+ * Workspace targets read a `Bootstrap`, and focus on a Git row comes from the DOM.
+ * The key gate can ask for either without depending on an App render.
  *
  * # Window roles
  *
@@ -36,6 +35,12 @@ export interface FocusTarget {
   project: ProjectId
   tab: Tab
   pane: Pane
+}
+
+/** Only the Git changes row itself can supply a file for the keyboard command. */
+export function focusedGitWorkingFile(): string | null {
+  if (typeof document === 'undefined') return null
+  return document.activeElement?.getAttribute('data-git-working-file') ?? null
 }
 
 /** The project this window is showing, or `null`. */

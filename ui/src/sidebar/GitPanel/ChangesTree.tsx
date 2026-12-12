@@ -82,6 +82,7 @@ import {
   diffOpenMode,
   entryStatus,
   splitPath,
+  workingFileTarget,
   type CheckState,
   type Row,
 } from './model'
@@ -402,8 +403,10 @@ export function ChangesTree({
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent, row: Row, index: number) => {
+      // The keymap handles Shift+Enter on openable files. On other rows it has no action.
+      if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) return
       /*
-       * Speed search, and it is **first** — above Space, above Escape, above everything.
+       * Speed search handles its keys before the tree's navigation and selection.
        *
        * Two collisions make the order load-bearing here rather than tidy:
        *
@@ -575,6 +578,9 @@ export function ChangesTree({
         const open = expanded.has(row.id)
         const isCurrent = index === found
         const isSelected = selection.ids.has(row.id)
+        const workingFile = row.entry === undefined
+          ? null
+          : workingFileTarget(view, row.repo, row.entry).path
         return (
           <div
             key={row.id}
@@ -598,6 +604,7 @@ export function ChangesTree({
                between `data-audit` and the aria pair, whose adjacency `check-git-render.mjs`
                matches on. */
             data-row-id={row.id}
+            data-git-working-file={workingFile ?? undefined}
             data-audit="gitRow"
             data-kind={row.kind}
             role="treeitem"

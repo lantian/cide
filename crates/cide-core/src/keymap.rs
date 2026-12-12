@@ -845,6 +845,11 @@ pub fn defaults() -> Vec<Binding> {
              */
             ("f4", "sidebar.toggle", "shellWindow"),
             ("f4", "problems.jumpToSource", "problemsFocused"),
+            (
+                "shift+enter",
+                "git.openWorkingFile",
+                "shellWindow && projectOpen && gitChangeFileFocused && !overlayOpen && !contextMenuOpen",
+            ),
             /*
              * Code folding — IDEA's chords, spelled the way this table has to spell them. (M19)
              *

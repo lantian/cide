@@ -546,13 +546,7 @@ fn carries_append_system_prompt_file(args: &[String]) -> bool {
     })
 }
 
-/// The system-prompt paragraph for a project's product-owner pane, or `None`.
-///
-/// `None` for every pane that is not the project's primary Claude pane, and for every project
-/// whose `.cide/config.json` does not say `enabled: true` — which is almost all of them, and is
-/// the default `cide_agents::config`'s module header calls the single most important line in that
-/// crate. A pane that gets no paragraph is a pane whose argv is byte for byte what it was before
-/// M18.
+/// The shared guidance for a project pane, scoped to the tools it can use.
 ///
 /// # Namespaced tool names, measured
 ///
@@ -635,7 +629,15 @@ fn orchestrator_paragraph(
         ));
     }
 
-    let roles: Vec<&cide_ipc::AgentDef> = agents.catalog.agents.iter().map(|a| &a.def).collect();
+    // Match the live roster, including bridge and permission refusals.
+    let bridge = crate::agents::cide_hook_binary();
+    let definitions: Vec<_> = agents
+        .catalog
+        .agents
+        .iter()
+        .map(|agent| super::agents::wire_def(agent, &agents, bridge.as_deref()))
+        .collect();
+    let roles: Vec<_> = definitions.iter().collect();
     // The same resolution the roster tool reports and a dispatch enforces, so the number this
     // paragraph states is the number `cide_agents_list` states. A failure drops the figures, not
     // the paragraph.
@@ -712,11 +714,13 @@ fn project_paragraph(
     if voice == Voice::Worker {
         return worker_paragraph(None);
     }
-    let roster = roles
-        .map(|roles| roster_paragraph(roles, voice, limits, tracker))
-        .unwrap_or_default();
-    let sessions = if roles.is_none_or(|roles| roles.iter().all(|def| def.unavailable.is_some())) {
-        sessions_paragraph(tracker, agent_sessions_enabled)
+    let ready = roles.is_some_and(|defs| defs.iter().any(|def| def.unavailable.is_none()));
+    let delegation = match roles {
+        Some(defs) if ready => roster_paragraph(defs, voice, limits, tracker),
+        _ => sessions_paragraph(tracker, agent_sessions_enabled, roles.is_some()),
+    };
+    let planning = if ready || agent_sessions_enabled {
+        WORKER_PLANNING_SENTENCE
     } else {
         ""
     };
@@ -725,17 +729,11 @@ fn project_paragraph(
     } else {
         String::new()
     };
-    [
-        roster.as_str(),
-        sessions,
-        WORKER_PLANNING_SENTENCE,
-        IDE_SENTENCE,
-        &requests,
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" ")
+    [delegation.as_str(), planning, IDE_SENTENCE, &requests]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What every pane served the orchestration tools is told about cide itself. (M134)
@@ -744,15 +742,6 @@ fn project_paragraph(
 /// answers from its memory of VS Code — confidently, and wrong for cide's own bindings or for a
 /// user who rebound them. The tools are listed to it, but a deferred tool list is names only, and
 /// a name is not a reason to call it. Not for a worker, which is not served these tools.
-const WORKER_PLANNING_SENTENCE: &str = "Delegated assignments execute directly by default. \
-     For unresolved investigation, architecture, decomposition or approach selection, pass \
-     `planning: required` to role dispatch or worker-session creation: Cide accepts the native \
-     plan automatically, then execution starts with the existing permissions. For an architect's \
-     prepared frontend/backend tasks or an OpenSpec implementation handoff, omit planning or use \
-     `planning: skip`. On review corrections or continuation omit it to retain the assignment's \
-     policy and current phase; a conflicting explicit choice is refused. Role names, task type \
-     and prompt wording do not select the mode, and this choice grants no tool permissions.";
-
 const IDE_SENTENCE: &str = "When the user asks about cide itself — a setting, a keyboard \
      shortcut, how to open or do something in the IDE — answer from \
      `mcp__cide__cide_keymap` (commands and their keys), `mcp__cide__cide_settings` and \
@@ -821,55 +810,47 @@ fn worker_paragraph(instructions: Option<&str>) -> String {
     format!("{instructions} {REQUEST_PARAGRAPH}")
 }
 
-/// The sentence a console gets when the project has **nobody to dispatch to**. (M104)
-///
-/// The user's rule: roles exist → dispatch; none → one session per piece of work. A console in a
-/// project with subagents off used to get no paragraph at all, which was right while the only
-/// orchestration there was was dispatch; now there is something it can do, and a tool it is not
-/// told about is a tool it will not reach for when the user says "check the tasks and implement
-/// them".
-const SESSIONS_PARAGRAPH: &str = "This project in cide has no subagent roles to hand work to, but \
-     you can still run work in parallel: `mcp__cide__cide_session_open` opens a new tab running a \
-     coding agent on one piece of work, in a git worktree and branch of its own, and returns at \
-     once. Call it once per piece of work — a task on this project's board (`task`, which you \
-     find with `mcp__cide__cide_task_list`), or anything else, such as an issue you read from \
-     another system through its own tools, as `title` + a one-line `brief` (+ `ref`). \
-     `harness` picks the CLI for that tab (claude, codex or opencode) when the user asks for \
-     one. To implement an existing OpenSpec change, pass `openspec_change` (its name in \
-     `openspec/changes/`) instead: the session then shows on that change's card in the OpenSpec \
-     sidebar. `worktree: false` runs it in the project root instead, with no branch of its own \
-     (use it for one session at a time). Each session follows the requested scope and build/commit ownership; planning alone \
-     requires no edits, builds or commits. For a board task, it sets the task to review when \
-     done; committed implementation changes can then be merged with git.";
+/// Applies only to a cide launch, never to the harness's built-in subagents.
+const WORKER_PLANNING_SENTENCE: &str = "When launching work through cide, new assignments execute \
+     directly by default. For unresolved investigation, architecture, decomposition or approach \
+     selection, pass `planning: required`. Cide accepts the native plan automatically, then \
+     execution starts with the existing permissions. For prepared implementation tasks or an \
+     OpenSpec handoff, omit planning or use `planning: skip`. On corrections or continuation \
+     omit it to retain the assignment's policy and current phase. A conflicting explicit choice \
+     is refused. This choice grants no tool permissions.";
 
-/// [`SESSIONS_PARAGRAPH`] for a project whose tracker is off: the same road without the board.
-const SESSIONS_PARAGRAPH_NO_TRACKER: &str = "This project in cide has no subagent roles to hand \
-     work to, and does not use cide's task tracker — create no tasks. You can still run work in \
-     parallel: `mcp__cide__cide_session_open` opens a new tab running a coding agent on one \
-     piece of work, in a git worktree and branch of its own, and returns at once. Call it once \
-     per piece of work, as `title` + a one-line `brief` (+ `ref` when the work is written down \
-     elsewhere, such as an issue you read through another system's tools). `harness` picks the \
-     CLI for that tab (claude, codex or opencode) when the user asks for one. To implement an \
-     existing OpenSpec change, pass `openspec_change` (its name in `openspec/changes/`) instead: \
-     the session then shows on that change's card in the OpenSpec sidebar. Each session \
-     follows the requested scope and build/commit ownership; planning alone requires no edits, \
-     builds or commits. Review and merge committed implementation changes with git.";
+const NATIVE_DELEGATION: &str = "For ordinary delegation and parallel work, use this harness's \
+     built-in subagents when permitted and available. Otherwise do the work in this conversation.";
 
-fn sessions_paragraph(tracker: bool, agent_sessions_enabled: bool) -> &'static str {
-    // No announcement that the capability is disabled: that would advertise it just as
-    // effectively as naming the tool. Keep only the independent tracker constraint.
-    if !agent_sessions_enabled {
-        return if tracker {
-            ""
-        } else {
-            "This project does not use cide's task tracker: there is no board, and you create no tasks."
-        };
+const SESSION_REQUEST: &str = "Use `mcp__cide__cide_session_open` only when the user explicitly \
+     asks to run work in a separate cide tab. Requests to use subagents, delegate, or work in \
+     parallel do not authorize a tab. Open only the tabs requested. Give `title` and a one-line \
+     `brief` (optionally `ref`), or `openspec_change` for an existing OpenSpec change. \
+     `harness` selects Claude, Codex or OpenCode. A session uses its own worktree by default. \
+     `worktree: false` uses the project root. OpenSpec follows its project settings.";
+
+/// No usable role at launch. An enabled project may gain a role during this conversation.
+fn sessions_paragraph(tracker: bool, tabs: bool, roles_enabled: bool) -> String {
+    let mut parts = vec![NATIVE_DELEGATION];
+    if !tracker {
+        parts.push("This project does not use cide's task tracker. There is no board and you create no tasks.");
     }
-    if tracker {
-        SESSIONS_PARAGRAPH
-    } else {
-        SESSIONS_PARAGRAPH_NO_TRACKER
+    if roles_enabled {
+        parts.push(
+            "No cide role is currently available. If a role becomes available in \
+             `mcp__cide__cide_agents_list`, use `mcp__cide__cide_agent_dispatch` for that role.",
+        );
     }
+    if tabs {
+        parts.push(SESSION_REQUEST);
+        if tracker {
+            parts.push(
+                "For a requested tab working on a board task, pass its `task` id from \
+                 `mcp__cide__cide_task_list` instead.",
+            );
+        }
+    }
+    parts.join(" ")
 }
 
 /// The paragraph itself, as a pure function of the roles and of which pane is being told.
@@ -889,32 +870,21 @@ fn roster_paragraph(
     limits: Option<Limits>,
     tracker: bool,
 ) -> String {
-    let roles = if roles.is_empty() {
-        // Said rather than omitted: a session told it is the product owner and handed no roles
-        // would call `cide_agents_list`, get an empty answer, and have no idea whether that is a
-        // failure or the truth. The mechanics sentence below names the way to make one — this
-        // used to claim "only the user can add one", which stopped being true the moment the
-        // fs router (`crate::dotcide`) made a written role file take effect live.
-        "This project defines no roles yet — write one as described below — so there is nobody \
-         to dispatch to until one exists."
-            .to_string()
-    } else {
-        format!(
-            "The roles it defines right now are {}.",
-            roles
-                .iter()
-                .map(|def| {
-                    let description = one_line(&def.description);
-                    if description.is_empty() {
-                        format!("`{}`", one_line(def.id.as_str()))
-                    } else {
-                        format!("`{}` ({description})", one_line(def.id.as_str()))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
+    let roles = format!(
+        "The roles it defines right now are {}.",
+        roles
+            .iter()
+            .map(|def| {
+                let description = one_line(&def.description);
+                if description.is_empty() {
+                    format!("`{}`", one_line(def.id.as_str()))
+                } else {
+                    format!("`{}` ({description})", one_line(def.id.as_str()))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     // The orchestrator's operating manual, and the only channel that arrives before the first
     // turn. Every mechanic named here is real (each has a pointer to the code that makes it
@@ -3364,7 +3334,7 @@ mod tests {
     use cide_core::claude_cli::Injected;
 
     #[test]
-    fn agent_sessions_opt_out_removes_the_complete_console_guidance() {
+    fn delegation_guidance_matches_role_availability_and_requested_tabs() {
         let available = role("developer", "Develops.");
         let mut unavailable = role("qa", "Checks.");
         unavailable.unavailable = Some("not installed".into());
@@ -3378,33 +3348,34 @@ mod tests {
                     Some(enabled_roles.as_slice()),
                     Some(refused_roles.as_slice()),
                 ] {
-                    let text = project_paragraph(roles, voice, None, tracker, false);
-                    assert!(!text.contains("cide_session_open"), "{text}");
-                    assert!(
-                        !text.contains("you can still run work in parallel"),
-                        "{text}"
-                    );
-                    assert!(
-                        !text.contains("`harness` picks the CLI for that tab"),
-                        "{text}"
-                    );
-                    assert!(text.contains(IDE_SENTENCE));
-                    if roles.is_none() {
-                        assert!(!text.contains("cide_agent_dispatch"), "{text}");
-                    } else {
-                        assert!(text.contains("cide_agent_dispatch"), "{text}");
+                    let ready = roles == Some(enabled_roles.as_slice());
+                    for tabs in [false, true] {
+                        let text = project_paragraph(roles, voice, None, tracker, tabs);
+                        assert!(text.contains(IDE_SENTENCE));
+                        assert_eq!(text.contains("create no tasks"), !tracker, "{text}");
+                        assert_eq!(
+                            text.contains("cide_agent_dispatch"),
+                            roles.is_some(),
+                            "{text}"
+                        );
+                        if roles.is_none() {
+                            for hidden in ["cide_agent", "cide_task_assign", "role dispatch"] {
+                                assert!(!text.contains(hidden), "{text}");
+                            }
+                        }
+                        assert_eq!(text.contains("built-in subagents"), !ready, "{text}");
+                        assert_eq!(text.contains("cide_session_open"), tabs && !ready, "{text}");
+                        assert_eq!(text.contains("separate cide tab"), tabs && !ready, "{text}");
+                        assert_eq!(text.contains("planning: required"), tabs || ready, "{text}");
+                        if tabs && !ready {
+                            assert!(
+                                text.contains("only when the user explicitly asks"),
+                                "{text}"
+                            );
+                            assert!(text.contains("parallel do not authorize a tab"), "{text}");
+                        }
+                        assert!(!text.contains("once per piece of work"), "{text}");
                     }
-                    if !tracker {
-                        assert!(text.contains("create no tasks"), "{text}");
-                    }
-                    let enabled = project_paragraph(roles, voice, None, tracker, true);
-                    assert_eq!(
-                        enabled.contains("cide_session_open"),
-                        roles.is_none_or(|roles| roles
-                            .iter()
-                            .all(|role| role.unavailable.is_some())),
-                        "{enabled}"
-                    );
                 }
             }
         }
@@ -3970,24 +3941,29 @@ mod tests {
             );
         }
         for needle in ["cide_task_", "board task"] {
-            assert!(!sessions_paragraph(false, true).contains(needle));
+            assert!(!sessions_paragraph(false, true, false).contains(needle));
         }
-        assert!(sessions_paragraph(true, true).contains("cide_task_list"));
+        assert!(sessions_paragraph(true, true, false).contains("cide_task_list"));
     }
 
     #[test]
-    fn a_project_with_no_roles_gets_a_paragraph_that_says_so_and_names_the_file() {
-        let paragraph = roster_paragraph(&[], Voice::ProductOwner, None, true);
-        assert!(paragraph.contains(".cide/agents/<name>.md"), "{paragraph}");
-        assert!(paragraph.contains("nobody to dispatch to"), "{paragraph}");
+    fn a_project_with_no_usable_roles_does_not_prompt_to_create_one_for_delegation() {
+        let paragraph = project_paragraph(Some(&[]), Voice::ProductOwner, None, true, true);
+        assert!(
+            paragraph.contains("No cide role is currently available"),
+            "{paragraph}"
+        );
+        assert!(paragraph.contains("built-in subagents"), "{paragraph}");
+        assert!(!paragraph.contains("cide_agent_create"), "{paragraph}");
     }
 
     /// The orchestrator is told the numbers, not only that caps exist: the project's own cap
     /// and the total every cap allows, and that pool models carry running limits.
     #[test]
     fn the_paragraph_states_how_many_runs_can_be_live() {
+        let developer = role("developer", "Develops.");
         let paragraph = roster_paragraph(
-            &[],
+            &[&developer],
             Voice::ProductOwner,
             Some(Limits {
                 project: 4,
@@ -4005,7 +3981,7 @@ mod tests {
         );
         assert!(paragraph.contains("running limit"), "{paragraph}");
 
-        let unknown = roster_paragraph(&[], Voice::ProductOwner, None, true);
+        let unknown = roster_paragraph(&[&developer], Voice::ProductOwner, None, true);
         assert!(!unknown.contains("can actually be live"), "{unknown}");
     }
 
@@ -4674,7 +4650,12 @@ mod tests {
     /// so a future edit that moves the paragraph out from behind the gate has to answer for it.
     #[test]
     fn the_roster_paragraph_is_only_worth_sending_with_the_tools_that_back_it() {
-        let paragraph = roster_paragraph(&[], Voice::ProductOwner, None, true);
+        let paragraph = roster_paragraph(
+            &[&role("developer", "Develops.")],
+            Voice::ProductOwner,
+            None,
+            true,
+        );
         for tool in ["mcp__cide__cide_agents_list", "mcp__cide__cide_task_"] {
             assert!(paragraph.contains(tool), "{paragraph}");
         }

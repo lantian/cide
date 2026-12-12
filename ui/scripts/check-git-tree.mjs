@@ -1117,15 +1117,37 @@ try {
     const hook = readFileSync(join(UI, 'src/sidebar/GitPanel/useGitPanel.ts'), 'utf8')
     const body = /const openFile = useCallback\(([\s\S]{0,1400}?)\n  \)/.exec(hook)?.[1] ?? ''
     ok(
-      /entry\.worktree === 'deleted'/.test(body) && /entry\.index === 'deleted'/.test(body),
-      'the panel refuses a deletion itself. `tab_open_file` does not stat — it mints a tab for '
-        + 'whatever path it is handed, so a `git rm`-ed row would open a PERMANENT tab reading '
-        + '"This file could not be opened"',
+      /workingFileTarget\(view, row\.repo, row\.entry\)/.test(body),
+      'Ctrl+double-click shares the working file path and status checks',
     )
-    ok(
-      /repoOf\(view, row\.repo\)\?\.root/.test(body) && /\$\{entry\.path\}/.test(body),
-      "and it joins the repo root onto the row's repo-relative path — every tab command takes "
-        + 'an absolute one, and sending `src/main.rs` would open a tab over nothing',
+    for (const [index, worktree] of [['deleted', 'unmodified'], ['unmodified', 'deleted']]) {
+      eq(
+        m.workingFileTarget(one, APP, entry('gone', index, worktree, 'default')).path,
+        null,
+        'staged and unstaged deletions have no working file',
+      )
+    }
+    eq(
+      m.workingFileTarget(one, APP, entry('restored', 'deleted', 'untracked', 'default')).path,
+      '/w/app/restored',
+      'a re-created file opens after a staged removal',
+    )
+    const renamed = entry('src/new.c', 'renamed', 'modified', 'default', { origPath: 'old.c' })
+    eq(
+      m.workingFileTarget(nested, SUB, renamed).path,
+      '/w/app/vendor/zlib/src/new.c',
+      'a rename opens the destination under its own repo root',
+    )
+    const gitlink = entry('vendor/zlib', 'modified', 'unmodified', 'default', { submodule: true })
+    eq(
+      m.workingFileTarget(one, APP, gitlink).path,
+      null,
+      'a gitlink itself names a directory',
+    )
+    eq(
+      m.workingFileTarget(one, APP, { ...gitlink, index: 'typeChange' }).path,
+      '/w/app/vendor/zlib',
+      'a gitlink replaced by a regular file can be checked on disk',
     )
   }
   /*

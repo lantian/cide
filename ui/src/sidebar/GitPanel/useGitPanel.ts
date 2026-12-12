@@ -114,6 +114,7 @@ import {
   toggleRow,
   toggleRows,
   viewOf,
+  workingFileTarget,
   type Row,
 } from './model'
 import {
@@ -2418,48 +2419,18 @@ export function useGitPanel(
     [showDiff],
   )
 
-  /**
-   * Ctrl+double-click on a file row: open the file itself, not its change.
-   *
-   * > *"git tree: CTRL+mouse double click - should open current file (not diff)"*
-   *
-   * Two things have to happen here that `tab_open_file` cannot do for us, and both are
-   * refusals rather than conveniences:
-   *
-   * * **The path is repo-relative.** Every row in this panel carries a `RepoId` and a path
-   *   spelled the way git spells one, because that is what `cide_ipc::git` takes; every tab
-   *   command takes an absolute path. The root comes from the view the tree is already drawn
-   *   from, so this costs no round trip — the same join *Show File History* makes one file
-   *   over, for the same reason.
-   * * **A deletion has no file to open.** `tab_open_file` does not stat: it mints a tab for
-   *   whatever path it is handed, and a tab over a path that is gone is a permanent one reading
-   *   *"This file could not be opened"* — the failure `file.reopen` exists to avoid on the
-   *   history road. A staged `git rm` is `index: deleted, worktree: unmodified` and an
-   *   unstaged one is `worktree: deleted`, so both spellings are checked; a path deleted in the
-   *   index and re-created on disk (`worktree: untracked`) is *not* gone and opens.
-   *
-   * Both land in the panel's one-line note rather than a toast, which is where every other
-   * refusal in this hook goes.
-   */
+  /** Ctrl+double-click opens the working file while the Git panel stays visible. */
   const openFile = useCallback(
     (row: Row) => {
       if (project === null) return
       if (row.kind !== 'file' || row.entry === undefined) return
-      const entry = row.entry
-      const gone =
-        entry.worktree === 'deleted' || (entry.index === 'deleted' && entry.worktree === 'unmodified')
-      if (gone) {
-        note('open file', `${entry.path} is not in the working tree — this change is a deletion`)
+      const target = workingFileTarget(view, row.repo, row.entry)
+      const path = target.path
+      if (path === null) {
+        note('open file', `${row.entry.path}: ${target.disabledReason}`)
         return
       }
-      const root = repoOf(view, row.repo)?.root
-      if (root === undefined) {
-        note('open file', "this repository's root has not been read yet — refresh the panel")
-        return
-      }
-      void guarded('open file', () =>
-        fileApi.open(project, `${root.replace(/\/+$/, '')}/${entry.path}`),
-      )
+      void guarded('open file', () => fileApi.open(project, path))
     },
     [project, view, note, guarded],
   )

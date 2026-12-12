@@ -841,10 +841,8 @@ pub async fn spec_propose_for_task(
 /// * **"Leave every task unassigned".** `cide_agents::autodispatch::trigger` fires on the
 ///   assignment *edge*, and a `cide_task_create` carrying an `assignee` is one — so a helpful
 ///   model that filled the field in would start N subagents on a plan nobody has read yet.
-/// * **"do not do the work yourself".** `cide_agents::tools`' empty-roster answer was rewritten
-///   for exactly this failure: *a model told "no roles" with no path is a model that gives up and
-///   does the work itself without saying why*. Said here in advance, because by the time the
-///   roster answers the model already has a checklist in front of it.
+/// * Only a project with subagents enabled gets a role lookup and assignment guidance.
+///   Without a usable role, the harness can delegate internally after the user agrees.
 /// * **The ask is last and unconditional.** A model handed a checklist, a roster and
 ///   `cide_agent_dispatch` will dispatch. The first thing that happens after this button is a
 ///   question, and that is the whole difference between this and *Start work*.
@@ -857,10 +855,13 @@ const SPLIT_PROMPT: &str = concat!(
     "Its proposal, design and task checklist are in openspec/changes/{CHANGE}/ — run `{OPENSPEC} instructions apply --change {CHANGE} --json` from the repository root first and use the checklist it answers with as the source: that list is the work, in that order, it outranks any summary of it including this one, and it is how you learn which file the checklist actually is, so do not guess a filename. ",
     "Call mcp__cide__cide_task_create once for the main task, with a title naming the change and `change` set to \"{CHANGE}\" — exactly one task may carry that field, because cide moves one task per change to review when its checklist finishes and refuses to choose between two. ",
     "Then, for each coherent unit of that checklist, call mcp__cide__cide_task_create with a title, a body stating the work and naming the checklist steps it covers, `links` set to [{\"link\":\"subtaskOf\",\"target\":\"<the main task's id>\"}], and no `change` field at all; group the steps so each subtask is a piece somebody could finish and hand back on its own, and add a blockedBy link where one genuinely cannot start before another. ",
+);
+
+const SPLIT_WITH_ROLES: &str = concat!(
     "Leave every task unassigned: assigning a task starts a run on it immediately, and nothing is to start yet. ",
     "Then call mcp__cide__cide_agents_list. If this project defines roles, say which role you would give each subtask to and why. ",
-    "If it defines none, do not do the work yourself — tell the user there is nobody to hand these to, and offer to write the roles they need as .cide/agents/<name>.md files, which take effect immediately. ",
-    "Finally comment the plan on the main task with mcp__cide__cide_task_comment, then stop and ask the user whether to start; assign nothing and dispatch nothing until they answer, and when they say yes assign each subtask with mcp__cide__cide_task_assign, which is what starts its run.",
+    "If no role can run, plan to use the harness's built-in subagents when permitted and available, or work in this conversation. ",
+    "Finally comment the plan on the main task with mcp__cide__cide_task_comment, then stop and ask the user whether to start. Wait for their answer before starting work. If they agree and roles are available, assign the subtasks with mcp__cide__cide_task_assign.",
 );
 
 /// [`SPLIT_PROMPT`] with its two placeholders filled.
@@ -870,14 +871,21 @@ const SPLIT_PROMPT: &str = concat!(
 /// which is still a runnable line for a conversation whose own `PATH` has it and a far better
 /// answer than declining to name the command. A free function over a path rather than a method on
 /// anything, so the prose is reachable from a test with no `AppHandle`.
-fn split_prompt(change: &str, cli: Option<&Path>) -> String {
+fn split_prompt(change: &str, cli: Option<&Path>, roles_enabled: bool) -> String {
     let openspec = match cli {
         Some(path) => path.display().to_string(),
         None => "openspec".to_string(),
     };
-    SPLIT_PROMPT
+    let mut line = SPLIT_PROMPT
         .replace("{CHANGE}", change)
-        .replace("{OPENSPEC}", &openspec)
+        .replace("{OPENSPEC}", &openspec);
+    line.push_str(if roles_enabled {
+        SPLIT_WITH_ROLES
+    } else {
+        "Comment the plan on the main task with mcp__cide__cide_task_comment, then stop and \
+         ask the user whether to start. Wait for their answer before starting work."
+    });
+    line
 }
 
 /// Ask this project's Claude session to turn a change's checklist into a main task and subtasks.
@@ -895,11 +903,7 @@ fn split_prompt(change: &str, cli: Option<&Path>) -> String {
 /// # Why the target is unconditionally the primary session
 ///
 /// [`spec_propose_for_task`] prefers the task's own conversation and falls back to the primary.
-/// This must not: `crate::agent_rpc::ProjectTools::names()` serves `cide_agents::tools::EVERY` —
-/// the roster and the dispatch — **only** to the session that is `Project::primary_session`, and
-/// every other pane gets `tools::ALL`, which has no `cide_agents_list` in it at all. A split typed
-/// into any other conversation would reach the sentence telling it to look at the roster and find
-/// no tool to look with.
+/// A split starts a new task tree, so it belongs in the project's primary conversation.
 ///
 /// # Why there is no skills-age guard
 ///
@@ -954,7 +958,11 @@ pub async fn spec_split_work(
     let cli = Openspec::open(&root)
         .ok()
         .map(|os| os.binary().to_path_buf());
-    let line = split_prompt(change.as_str(), cli.as_deref());
+    let line = split_prompt(
+        change.as_str(),
+        cli.as_deref(),
+        cide_agents::config::load(&root).agents.enabled,
+    );
 
     let Some(bytes) = crate::agent_rpc::submit(&line) else {
         return Err(CoreError::Io(
@@ -2045,7 +2053,7 @@ mod tests {
     /// same reason.
     #[test]
     fn the_split_prompt_is_one_line() {
-        let line = split_prompt("add-dark-mode", None);
+        let line = split_prompt("add-dark-mode", None, true);
         assert!(
             !line.contains('\n'),
             "an embedded newline is a second Enter"
@@ -2061,7 +2069,7 @@ mod tests {
     /// a tool call that fails with nothing on screen explaining why.
     #[test]
     fn every_tool_the_split_prompt_names_is_namespaced() {
-        let line = split_prompt("add-dark-mode", None);
+        let line = split_prompt("add-dark-mode", None, true);
         for (index, _) in line.match_indices("cide_task_") {
             assert!(
                 line[..index].ends_with("mcp__cide__"),
@@ -2085,7 +2093,7 @@ mod tests {
     /// them, logging to a file nobody reads.
     #[test]
     fn the_split_prompt_carries_the_three_rules() {
-        let line = split_prompt("add-dark-mode", None);
+        let line = split_prompt("add-dark-mode", None, true);
         assert!(
             line.contains("subtaskOf"),
             "the edge kind is the decomposition"
@@ -2104,6 +2112,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn split_without_roles_still_plans_tasks_and_waits_for_the_user() {
+        let line = split_prompt("add-dark-mode", None, false);
+        assert!(line.contains("mcp__cide__cide_task_create"));
+        assert!(line.contains("subtaskOf"));
+        assert!(line.contains("mcp__cide__cide_task_comment"));
+        assert!(line.contains("ask the user whether to start"));
+        for hidden in ["cide_agent", "cide_task_assign", "cide_session_open"] {
+            assert!(!line.contains(hidden), "{line}");
+        }
+    }
+
     /// Both placeholders are filled, whichever answer the discovery ladder gave.
     #[test]
     fn split_prompt_leaves_no_placeholder_behind() {
@@ -2111,13 +2131,13 @@ mod tests {
             None,
             Some(Path::new("/home/x/.nvm/versions/node/v22/bin/openspec")),
         ] {
-            let line = split_prompt("add-dark-mode", cli);
+            let line = split_prompt("add-dark-mode", cli, true);
             assert!(!line.contains("{CHANGE}"), "the change is unfilled");
             assert!(!line.contains("{OPENSPEC}"), "the binary is unfilled");
             assert!(line.contains("add-dark-mode"));
         }
         assert!(
-            split_prompt("add-dark-mode", None).contains("`openspec instructions apply"),
+            split_prompt("add-dark-mode", None, true).contains("`openspec instructions apply"),
             "a ladder that found nothing still names a line somebody's shell can run"
         );
     }
@@ -2130,7 +2150,7 @@ mod tests {
     /// add a clause.
     #[test]
     fn the_split_prompt_stays_within_its_budget() {
-        let line = split_prompt("add-dark-mode", None);
+        let line = split_prompt("add-dark-mode", None, true);
         assert!(
             line.len() < 2_600,
             "the split prompt is {} bytes, which is a page rather than a brief",

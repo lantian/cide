@@ -19842,3 +19842,27 @@ Unstaged, All and Compare with Working Tree open the current text in the same ed
 Editing pins a preview tab. Manual save, autosave, shared undo and unsaved-close handling use the file editor. Saving the final restored change keeps the file open. A deleted working file has no restore action.
 
 The headless Chromium audit uses the real editor and mocked IPC. It exercises mouse and keyboard restoration, offscreen changes, layout switches, shared edits, staging after save and CRLF preservation. Native tests cover preview retargeting, close guards, and index, HEAD and historical baselines in temporary Git repositories.
+
+## M210 — Reserve ad hoc harness tabs for explicit user requests
+
+The Claude, Codex and OpenCode prompts and the MCP description of `cide_session_open` now
+reserve that tool for an explicit request to run work in a separate cide tab. A request to
+delegate or work in parallel leaves the choice of subagents with the harness. A usable
+configured cide role retains priority. Without one, the harness should use its built-in
+subagents when permitted and available, or continue in the current conversation. A failed
+dispatch no longer suggests opening tabs.
+
+The request rule is an instruction to the model. There is no confirmation dialog.
+**Allow agents to open harness tabs** still controls access at harness launch. Turning it
+off removes the tool from new sessions. An existing process keeps its launch setting.
+
+The MCP server checks `agents.enabled` when listing tools and again for role calls and
+task assignment inputs. Turning subagents off hides role tools and rejects cached calls,
+including attempts to set or clear an assignee through a task update. Other tracker tools
+and machine-wide provider and pool settings remain available. Existing conversations may
+retain old instructions and tool names until the harness starts again.
+
+Tests cover prompt and tool visibility across both switches, tracker states, role
+availability and caller types, plus stale calls after disabling roles. The application
+and agent library suites, TypeScript and targeted UI checks passed. Live model behavior
+has not been measured.

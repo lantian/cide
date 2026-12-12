@@ -950,6 +950,27 @@ export function repoOf(view: StatusView, id: RepoId): RepoView | undefined {
   return allRepos(view).find((r) => r.id === id)
 }
 
+/** The current path on disk, with a reason when the status row has no file to open. */
+export function workingFileTarget(
+  view: StatusView,
+  repo: RepoId,
+  entry: ChangeEntry,
+): { path: string } | { path: null; disabledReason: string } {
+  // A staged removal has no worktree delta. A file re-created there is marked untracked.
+  if (entry.worktree === 'deleted' || (entry.index === 'deleted' && entry.worktree === 'unmodified')) {
+    return { path: null, disabledReason: 'This file was deleted from the working tree' }
+  }
+  // The submodule flag can come from the old side of a type change.
+  if (entry.submodule && entry.index !== 'typeChange' && entry.worktree !== 'typeChange') {
+    return { path: null, disabledReason: 'This change points to a submodule directory' }
+  }
+  const root = repoOf(view, repo)?.root
+  if (root === undefined) {
+    return { path: null, disabledReason: "This repository's root has not been read yet" }
+  }
+  return { path: `${root.replace(/\/+$/, '')}/${entry.path}` }
+}
+
 // --- changelists ---------------------------------------------------------------------------
 
 /**
