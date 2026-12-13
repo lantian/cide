@@ -113,17 +113,12 @@ function withoutComments(source) {
 const source = (path) => withoutComments(readFileSync(path, 'utf8'))
 
 /**
- * The `MODIFIER_KEYS` set a module declares, as an array of the names in it.
+ * Read a named key set so an added key is covered by the membership check below.
  *
- * Parsed rather than imported because the two copies live in modules with incompatible
- * compilation stories — `speedSearch.ts` is compiled standalone by this script and `chords.ts`
- * is compiled as a cluster by `check-key-gate.mjs` — and the thing that has to be pinned is not
- * either set's contents but the fact that they are *the same set*. Reads comment-stripped
- * source, so the entry `chords.ts` keeps behind an explanatory comment still counts and a name
- * that survives only inside a comment does not.
+ * The compiled modules are exercised against the literal fixture in section 2b.
  */
-function modifierKeysIn(path) {
-  const body = /const MODIFIER_KEYS = new Set\(\[([\s\S]*?)\]\)/.exec(source(path))
+function keySetIn(code, name) {
+  const body = new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(code)
   if (body === null) return null
   return [...body[1].matchAll(/'([^']+)'/g)].map((hit) => hit[1])
 }
@@ -134,6 +129,7 @@ try {
     [
       'node_modules/typescript/bin/tsc',
       'src/sidebar/speedSearch.ts',
+      'src/keys/chords.ts',
       '--outDir', out,
       '--rootDir', 'src',
       '--module', 'esnext',
@@ -146,6 +142,7 @@ try {
   )
 
   const m = await import(`file://${join(out, 'sidebar', 'speedSearch.js')}`)
+  const { strokeFromEvent } = await import(`file://${join(out, 'keys', 'chords.js')}`)
 
   /* ------------------------------------------------- the blur rule, driven rather than grepped */
   //
@@ -301,11 +298,9 @@ try {
    * `isTypedCharacter` (`'Shift'` is five characters) and hit the trailing `exitThenPass`.
    * Either way `applyKey` returned `null` and the hook cleared the search mid-word.
    *
-   * The list is spelled out here rather than read from the module, because a loop over the
-   * module's own set would test only what the module still remembers — deleting `'Shift'` from
-   * it would delete the assertion with it. The two sets are separately pinned as equal below.
+   * Keep the fixture literal so removing a key from both modules still fails this check.
    */
-  const MODIFIER_KEYS = [
+  const ignoredKeys = [
     'Control',
     'Alt',
     'AltGraph',
@@ -323,7 +318,13 @@ try {
     'Process',
     'Unidentified',
   ]
-  for (const k of MODIFIER_KEYS) {
+  for (const k of ignoredKeys) {
+    const stroke = { key: k, code: 'KeyE', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }
+    eq(
+      strokeFromEvent(stroke),
+      null,
+      `the keymap ignores ${k} even when the event carries a mapped physical key`,
+    )
     // Every flag combination a real keydown for this key can carry, including the one it sets
     // itself: WebKitGTK reports `shiftKey` true on Shift's own keydown, `ctrlKey` on Control's,
     // and Firefox reports `altKey` on AltGraph's while Blink reports nothing at all.
@@ -436,28 +437,16 @@ try {
     + 'the same property `clickSemantics.ts` and `rowWindow.ts` are kept import-free for',
   )
 
-  /*
-   * The two `MODIFIER_KEYS` sets are one set spelled twice, and that has to be pinned.
-   *
-   * `speedSearch.ts` cannot import `keys/chords.ts` — the assertion directly above is why, and
-   * the `--module esnext` this script compiles with is the mechanism: a TS-emitted extensionless
-   * specifier does not resolve under node ESM. So the set is copied, which is exactly the
-   * duplication this project keeps paying for, and the price of the copy is this gate. Both
-   * files are also checked against the literal list the loop in section 2b drives, so that
-   * deleting a name from *both* copies does not quietly delete its coverage.
-   */
-  const ours = modifierKeysIn('src/sidebar/speedSearch.ts')
-  const theirs = modifierKeysIn('src/keys/chords.ts')
-  ok(ours !== null, '`speedSearch.ts` declares a `MODIFIER_KEYS` set outside its comments')
-  ok(theirs !== null, 'and so does `keys/chords.ts`, which is the set it was copied from')
-  const sorted = (names) => (names === null ? null : [...names].sort().join(','))
-  eq(sorted(ours), sorted(theirs),
-    'and the two have IDENTICAL membership. A key the gate treats as a bare modifier but speed '
-    + 'search treats as a keystroke is a key that ends a search in a tree and does nothing '
-    + 'anywhere else — the exact asymmetry that shipped')
-  eq(sorted(ours), sorted(MODIFIER_KEYS),
-    'and both match the list section 2b actually drives through `speedKey`, so the coverage '
-    + 'cannot be narrowed by editing the modules alone')
+  // Both modules should ignore every key in the fixture. The keymap checks modifier and
+  // composition keys separately because terminal drag handling also uses the modifier list.
+  const chords = source('src/keys/chords.ts')
+  const searchKeys = keySetIn(rules, 'MODIFIER_KEYS')
+  const chordModifiers = keySetIn(chords, 'MODIFIER_KEYS')
+  const chordComposition = keySetIn(chords, 'COMPOSITION_KEYS')
+  const chordKeys = chordModifiers && chordComposition && [...chordModifiers, ...chordComposition]
+  const expected = [...ignoredKeys].sort()
+  eq(searchKeys?.sort(), expected, 'speed search ignores the modifier and composition keys in the fixture')
+  eq(chordKeys?.sort(), expected, 'the keymap ignores the modifier and composition keys in the fixture')
 
   // Both trees ask the *same Rust rule*, and neither matches locally.
   ok(

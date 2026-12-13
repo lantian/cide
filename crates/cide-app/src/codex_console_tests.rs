@@ -708,6 +708,16 @@ impl Native {
         ] {
             spec.args.extend(["-c".into(), config]);
         }
+        let events: Vec<_> = cide_claude::HookEvent::CODEX
+            .iter()
+            .map(|event| event.as_str())
+            .collect();
+        // Each start gets a different helper path, like remounting an AppImage.
+        let hook = scratch.path().join("cide-hook");
+        spec.args.extend(cide_core::codex_cli::hook_overrides(
+            &hook.to_string_lossy(),
+            &events,
+        ));
         if let Some(thread) = resume {
             spec.args.push(thread.into());
         }
@@ -755,6 +765,7 @@ impl Native {
                 return;
             }
             let screen = self.screen();
+            assert!(!screen.contains("Hooks need review"), "{label}: {screen}");
             // This is only the audit's newly created directory and isolated CODEX_HOME.
             // Production never answers a native trust or permission prompt.
             if !trust_sent && screen.contains("Trust and continue") {

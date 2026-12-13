@@ -501,15 +501,29 @@ pub fn server_overrides(args: &[String]) -> Vec<String> {
 /// Remote resume rejects interactive permission flags, even though its native protocol
 /// accepts the equivalent invocation-local configuration. Keep policy on both the actual
 /// server and the terminal's config overrides; never discard a reviewer's read-only policy.
+/// Native lifecycle events replace Cide's injected hooks, which would otherwise reach
+/// the server without their invocation-local trust bypass and prompt for review.
 pub fn remote_args(args: &[String]) -> Vec<String> {
-    use cide_core::codex_cli::{push_config, toml_string};
+    use cide_core::codex_cli::{BYPASS_HOOK_TRUST, push_config, toml_string};
+    // Cide reserves this flag and the hook keys together when it injects its hooks.
+    let injected_hooks = args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == BYPASS_HOOK_TRUST);
     let mut result = Vec::new();
-    let mut source = args.iter();
+    let mut source = args.iter().peekable();
     while let Some(arg) = source.next() {
         if arg == "--" {
             result.push(arg.clone());
             result.extend(source.cloned());
             break;
+        }
+        if arg == BYPASS_HOOK_TRUST {
+            continue;
+        }
+        if injected_hooks && arg == "-c" && source.peek().is_some_and(|v| v.starts_with("hooks.")) {
+            source.next();
+            continue;
         }
         let flag = arg.split('=').next().unwrap_or(arg);
         let key = match flag {
@@ -775,7 +789,43 @@ mod tests {
     }
 
     #[test]
-    fn server_gets_hooks_mcp_and_profiles_but_never_a_prompt() {
+    fn remote_launch_omits_cide_hooks_and_preserves_other_overrides() {
+        use cide_core::codex_cli::{BYPASS_HOOK_TRUST, hook_overrides};
+        let mut args = [
+            "resume",
+            "-m",
+            "model",
+            "--config=mcp_servers.cide.command=hook",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        args.extend(hook_overrides(
+            "/tmp/appimage/usr/bin/cide-hook",
+            &["SessionStart", "Stop"],
+        ));
+        args.extend([THREAD, "--", BYPASS_HOOK_TRUST].map(str::to_string));
+        let launch = remote_args(&args);
+        assert_eq!(
+            &launch[launch.len() - 3..],
+            &[THREAD, "--", BYPASS_HOOK_TRUST]
+        );
+        let options = &launch[..launch.len() - 3];
+        assert!(
+            !options
+                .iter()
+                .any(|arg| arg.starts_with("hooks.") || arg == BYPASS_HOOK_TRUST)
+        );
+        let server = server_overrides(&launch);
+        assert!(!server.iter().any(|arg| arg.starts_with("hooks.")));
+        assert!(
+            server
+                .iter()
+                .any(|arg| arg == "mcp_servers.cide.command=hook")
+        );
+    }
+
+    #[test]
+    fn server_gets_user_hooks_and_mcp_but_never_a_prompt() {
         let args = [
             "resume",
             "-m",
@@ -785,13 +835,12 @@ mod tests {
             "--config=mcp_servers.cide.command=hook",
             "--enable",
             "feature",
-            "--dangerously-bypass-hook-trust",
             THREAD,
             "--",
             "--config=not-a-setting",
         ];
         assert_eq!(
-            server_overrides(&args.map(str::to_string)),
+            server_overrides(&remote_args(&args.map(str::to_string))),
             [
                 "-c",
                 "hooks.SessionStart=[]",

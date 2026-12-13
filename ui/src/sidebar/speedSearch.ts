@@ -70,8 +70,7 @@ export type SpeedAction =
   | { readonly kind: 'swallow' }
 
 /**
- * Keys that are only ever modifiers — a keydown for one of these is not a keystroke, it is the
- * first half of one.
+ * Modifier and composition keys that leave the query alone.
  *
  * This is the fix for the bug that made the whole gesture unusable: **a modifier's own flag is
  * already true during its own keydown**. So pressing Shift to reach for a capital arrived here
@@ -99,11 +98,8 @@ export type SpeedAction =
  * second name for an identical outcome, at the price of moving `SpeedAction`, `applyKey` and
  * the hook's dispatch.
  *
- * **Membership is a verbatim copy of `keys/chords.ts`'s set**, and `check-speed-search.mjs`
- * parses both files and fails when the two drift. Copied rather than imported because this
- * module is import-free on purpose (see the header): the check compiles it standalone with
- * `--module esnext`, under which a TS-emitted extensionless specifier does not resolve in node.
- * The same trade `overlays/score.ts` makes, kept honest the same way — by a gate.
+ * `keys/chords.ts` skips these keys through its modifier and composition sets.
+ * `check-speed-search.mjs` checks membership and behavior in both modules.
  */
 const MODIFIER_KEYS = new Set([
   'Control',
